@@ -511,23 +511,30 @@ function findSystemPython() {
 }
 
 function ensureVenv() {
-  if (exists(pythonBin)) return;
-  log("venv...");
+  if (exists(pythonBin)) {
+    log("venv exists");
+    return;
+  }
+  log("creating venv...");
   const sysPython = findSystemPython();
+  log("system python: " + sysPython);
   run('"' + sysPython + '" -m venv "' + VENV_DIR + '"');
+  log("venv created");
 }
 
 function installPythonDeps() {
   const pipCmd = '"' + pythonBin + '" -m pip';
   try {
+    log("upgrading pip...");
     run(pipCmd + " install -q --upgrade pip");
   } catch (_) {}
-  log("pip packages...");
-  run(pipCmd + ' install -q -r "' + REQUIREMENTS + '"');
+  log("installing pip packages (torch may take a while)...");
+  run(pipCmd + ' install -r "' + REQUIREMENTS + '"', { quiet: false });
+  log("pip packages ok");
 }
 
 function predownloadModels() {
-  log("TTS models (first run)...");
+  log("downloading TTS models (RUAccent + Silero)...");
   const preloadCode = `
 import torch
 from ruaccent import RUAccent
@@ -539,7 +546,8 @@ torch.hub.load(repo_or_dir="snakers4/silero-models", model="silero_tts",
   const tmpFile = path.join(PYTHON_DIR, "_preload.py");
   fs.writeFileSync(tmpFile, preloadCode, "utf8");
   try {
-    run('"' + pythonBin + '" "' + tmpFile + '"');
+    run('"' + pythonBin + '" "' + tmpFile + '"', { quiet: false });
+    log("TTS models ok");
   } finally {
     if (exists(tmpFile)) fs.unlinkSync(tmpFile);
   }
@@ -566,48 +574,98 @@ function writeSetupMarker() {
 
 let pythonProcess = null;
 
+let ttsReady = false;
+
 function startPythonServer() {
   return new Promise((resolve, reject) => {
-    log("TTS...");
+    if (!exists(pythonBin)) {
+      const msg = "Python venv not found. Run: npm run setup";
+      log(msg);
+      reject(new Error(msg));
+      return;
+    }
+    if (!exists(TTS_SCRIPT)) {
+      const msg = "tts_server.py missing";
+      log(msg);
+      reject(new Error(msg));
+      return;
+    }
+
+    log("TTS loading (1–3 min on first start)...");
+    log("python: " + pythonBin);
+
+    let logBuf = "";
     pythonProcess = spawn(pythonBin, [TTS_SCRIPT], {
       cwd: PYTHON_DIR,
       env: {
         ...process.env,
         TORCH_HOME: path.join(PYTHON_DIR, ".torch"),
         HF_HOME: path.join(PYTHON_DIR, ".hf"),
+        PYTHONUNBUFFERED: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
 
     let ready = false;
+    const heartbeat = setInterval(() => {
+      if (!ready) log("TTS still loading...");
+    }, 15000);
+
+    const finish = () => {
+      if (ready) return;
+      ready = true;
+      ttsReady = true;
+      clearInterval(heartbeat);
+      log("TTS ready");
+      resolve();
+    };
+
     const onData = (data) => {
       const text = data.toString();
-      // only surface errors / readiness, not torch noise
-      if (/error|exception|traceback/i.test(text) && !/Uvicorn running/i.test(text)) {
-        process.stderr.write(text);
+      logBuf += text;
+      if (logBuf.length > 12000) logBuf = logBuf.slice(-8000);
+      for (const line of text.split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s) continue;
+        if (/^(AL:|TTS |RUAccent|Uvicorn|Application startup|Silero)/i.test(s)) {
+          log(s.replace(/^AL:\s*/i, ""));
+        } else if (/error|exception|traceback|modulenotfound|failed/i.test(s)) {
+          log(s);
+        }
       }
-      if (!ready && (text.includes("Uvicorn running") || text.includes("Application startup complete") || text.includes("TTS ready"))) {
-        ready = true;
-        resolve();
+      if (
+        text.includes("Uvicorn running") ||
+        text.includes("Application startup complete") ||
+        text.includes("TTS server listening")
+      ) {
+        finish();
       }
     };
 
     pythonProcess.stdout.on("data", onData);
     pythonProcess.stderr.on("data", onData);
     pythonProcess.on("error", (err) => {
+      clearInterval(heartbeat);
       log("TTS start failed: " + err.message);
       reject(err);
     });
     pythonProcess.on("exit", (code) => {
+      clearInterval(heartbeat);
       pythonProcess = null;
-      if (!ready) reject(new Error("TTS exited " + code));
+      ttsReady = false;
+      if (!ready) {
+        log("TTS exited with code " + code);
+        const tail = logBuf.trim().split(/\r?\n/).slice(-25).join("\n");
+        if (tail) log("TTS log:\n" + tail);
+        reject(new Error("TTS exited " + code));
+      }
     });
     setTimeout(() => {
       if (!ready) {
-        ready = true;
-        resolve();
+        log("TTS slow — UI is up, voice may lag");
+        finish();
       }
-    }, 180000);
+    }, 300000);
   });
 }
 
@@ -952,20 +1010,27 @@ async function main() {
   ensureDir(BOOKS_DIR);
 
   if (needsSetup()) {
-    log("setup...");
+    log("first-time setup (may take several minutes)...");
     ensureVenv();
     installPythonDeps();
     predownloadModels();
     writeSetupMarker();
-    log("setup ok");
+    log("setup complete");
+  } else {
+    log("setup cached — skip");
   }
 
   if (setupOnly) {
     process.exit(0);
   }
 
-  await startPythonServer();
   startExpress();
+  try {
+    await startPythonServer();
+  } catch (err) {
+    log("TTS unavailable: " + (err && err.message ? err.message : err));
+    log("UI works; fix TTS: npm run setup");
+  }
 
   const shutdown = () => {
     if (pythonProcess) try { pythonProcess.kill("SIGTERM"); } catch (_) {}
