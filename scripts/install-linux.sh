@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# AlexandriaLib installer. Run with bash scripts/install-linux.sh or curl | bash.
 set -euo pipefail
 
 repo_url="${ALEXANDRIA_REPO:-https://github.com/RegentsVoice/AlexandriaLib.git}"
