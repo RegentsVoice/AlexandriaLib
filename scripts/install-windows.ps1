@@ -1,5 +1,3 @@
-﻿# AlexandriaLib installer for Windows PowerShell 5.1 and PowerShell 7.
-# Run locally or with: irm https://raw.githubusercontent.com/RegentsVoice/AlexandriaLib/main/scripts/install-windows.ps1 | iex
 $ErrorActionPreference = 'Stop'
 
 $AlRepo = if ($env:ALEXANDRIA_REPO) { $env:ALEXANDRIA_REPO } else { 'https://github.com/RegentsVoice/AlexandriaLib.git' }
