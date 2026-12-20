@@ -41,6 +41,7 @@ function hashPassword(password, salt) {
 }
 
 function verifyPassword(password, salt, expectedHash) {
+  if (typeof password !== "string" || password.length > 1024) return false;
   try {
     const { hash } = hashPassword(password, salt);
     const a = Buffer.from(hash, "hex");
@@ -98,8 +99,8 @@ function registerUser(username, password) {
   if (!/^[a-zA-Z0-9_\u0400-\u04FF.-]+$/.test(username)) {
     return { error: "Имя: только буквы, цифры, _ . -", status: 400 };
   }
-  if (password.length < 4) {
-    return { error: "Пароль: минимум 4 символа", status: 400 };
+  if (password.length < 8 || password.length > 1024) {
+    return { error: "Пароль: от 8 до 1024 символов", status: 400 };
   }
   if (findUserByUsername(username)) {
     return { error: "Такой пользователь уже есть", status: 400 };
@@ -158,7 +159,7 @@ function destroySessionsForUser(userId) {
 }
 
 function getSession(sid) {
-  if (!sid) return null;
+  if (!sid || !/^[a-f0-9]{48}$/.test(sid)) return null;
   let s = sessions.get(sid);
   if (!s) {
     reloadSessions();
@@ -179,19 +180,19 @@ function changePassword(userId, oldPassword, newPassword) {
   if (!verifyPassword(oldPassword, user.salt, user.passwordHash)) {
     return { error: "Неверный текущий пароль", status: 400 };
   }
-  if (!newPassword || String(newPassword).length < 4) {
-    return { error: "Новый пароль: минимум 4 символа", status: 400 };
+  if (!newPassword || String(newPassword).length < 8 || String(newPassword).length > 1024) {
+    return { error: "Новый пароль: от 8 до 1024 символов", status: 400 };
   }
   const { salt, hash } = hashPassword(String(newPassword));
   db.updateUserPassword(userId, hash, salt);
   return { ok: true };
 }
 
-function adminSetPassword(targetId, newPassword, actorId) {
+function resetLocalPassword(targetId, newPassword) {
   const target = findUserById(targetId);
   if (!target) return { error: "Пользователь не найден", status: 404 };
-  if (!newPassword || String(newPassword).length < 4) {
-    return { error: "Пароль: минимум 4 символа", status: 400 };
+  if (!newPassword || String(newPassword).length < 8 || String(newPassword).length > 1024) {
+    return { error: "Пароль: от 8 до 1024 символов", status: 400 };
   }
   const { salt, hash } = hashPassword(String(newPassword));
   db.updateUserPassword(targetId, hash, salt);
@@ -240,14 +241,16 @@ function parseCookies(req) {
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try { out[k] = decodeURIComponent(v); } catch (_) {}
+    }
   }
   return out;
 }
 
 function setSessionCookie(res, sid, expires) {
   const maxAge = Math.max(0, Math.floor((expires - Date.now()) / 1000));
-  const secure = false;
+  const secure = process.env.COOKIE_SECURE === "1" || !!res.req?.socket?.encrypted;
   res.setHeader(
     "Set-Cookie",
     `${SESSION_COOKIE}=${encodeURIComponent(sid)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`
@@ -310,17 +313,11 @@ function localhostOnlyMiddleware(req, res, next) {
 }
 
 function canSeeBook(book, user) {
-  if (!book) return false;
-  if (!book.isPrivate) return true;
-  if (!user) return false;
-  if (user.isAdmin) return true;
-  return Number(book.ownerId) === Number(user.id);
+  return !!(book && user && book.ownerId != null && Number(book.ownerId) === Number(user.id));
 }
 
 function canEditBook(book, user) {
-  if (!book || !user) return false;
-  if (user.isAdmin) return true;
-  return Number(book.ownerId) === Number(user.id);
+  return canSeeBook(book, user);
 }
 
 
@@ -394,11 +391,14 @@ function registerAuthRoutes(app) {
     const { oldPassword, newPassword } = req.body || {};
     const result = changePassword(req.user.id, oldPassword, newPassword);
     if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    destroySessionsForUser(req.user.id);
+    const { sid, expires } = createSession(req.user.id);
+    setSessionCookie(res, sid, expires);
     res.json({ ok: true });
   });
 }
 
-function registerAdminRoutes(app, { deleteBooksByOwner, createBackup } = {}) {
+function registerAdminRoutes(app) {
   app.get("/api/admin/config", requireAuth, requireAdmin, (req, res) => {
     res.json(getAccessConfig());
   });
@@ -422,68 +422,18 @@ function registerAdminRoutes(app, { deleteBooksByOwner, createBackup } = {}) {
   });
 
   app.get("/api/admin/users", requireAuth, requireAdmin, (req, res) => {
-    const users = loadUsers().map((u) => {
-      const pu = publicUser(u);
-      const owned = db.getBooksByOwner(u.id, u.username);
-      pu.booksCount = owned.length;
-      pu.privateCount = owned.filter((b) => !!b.isPrivate).length;
-      return pu;
-    });
+    const users = loadUsers().map(publicUser);
     res.json({ users });
-  });
-
-  app.get("/api/admin/users/:id/books", requireAuth, requireAdmin, (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: "Неверный id" });
-    const user = findUserById(id);
-    if (!user) return res.status(404).json({ error: "Пользователь не найден" });
-    const lib = db.getBooksByOwner(id, user.username);
-    const pathMod = require("path");
-    const fsMod = require("fs");
-    const booksDir = pathMod.join(__dirname, "books");
-    const books = lib.map((b) => {
-      const st = db.getUserBookState(user, b.id);
-      const coverFile = b.coverFile || null;
-      const hasCover = !!(coverFile && fsMod.existsSync(pathMod.join(booksDir, coverFile)));
-      return {
-        id: b.id,
-        title: b.title,
-        author: b.author || "",
-        format: b.format,
-        progress: st.progress || 0,
-        chapterIndex: st.chapterIndex || 0,
-        charOffset: st.charOffset || 0,
-        addedAt: b.addedAt,
-        chaptersCount: b.chaptersCount || 0,
-        pageCount: b.pageCount || 0,
-        hasCover,
-        series: b.series || "",
-        year: b.year || null,
-        description: b.description || "",
-        status: st.status || "queue",
-        isPrivate: !!b.isPrivate,
-        ownerId: b.ownerId != null ? b.ownerId : null,
-        ownerName: b.ownerName || null,
-        bookmarks: st.bookmarks || [],
-        lastTts: st.lastTts || null,
-      };
-    });
-    res.json({ user: publicUser(user), books });
   });
 
   app.delete("/api/admin/users/:id", requireAuth, requireAdmin, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) return res.status(400).json({ error: "Неверный id" });
-    const deleteBooks = !!(req.body && req.body.deleteBooks);
+    if (req.body?.confirmDeletion !== true)
+      return res.status(400).json({ error: "Подтвердите удаление аккаунта и его данных" });
     const result = deleteUserById(id, req.user.id);
     if (result.error) return res.status(result.status || 400).json({ error: result.error });
-    let removedBooks = 0;
-    if (deleteBooks && typeof deleteBooksByOwner === "function") {
-      try {
-        removedBooks = await deleteBooksByOwner(id);
-      } catch (_) {}
-    }
-    res.json({ ok: true, removedBooks });
+    res.json({ ok: true });
   });
 
   app.post("/api/admin/users/:id/set-admin", requireAuth, requireAdmin, (req, res) => {
@@ -495,31 +445,7 @@ function registerAdminRoutes(app, { deleteBooksByOwner, createBackup } = {}) {
     res.json({ ok: true, user: result.user });
   });
 
-  app.post("/api/admin/users/:id/reset-password", requireAuth, requireAdmin, (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: "Неверный id" });
-    const newPassword = (req.body && req.body.newPassword) || "";
-    const result = adminSetPassword(id, newPassword, req.user.id);
-    if (result.error) return res.status(result.status || 400).json({ error: result.error });
-    res.json({ ok: true });
-  });
 
-  app.get("/api/admin/backup", requireAuth, requireAdmin, async (req, res) => {
-    if (typeof createBackup !== "function") {
-      return res.status(501).json({ error: "Backup недоступен" });
-    }
-    try {
-      const filePath = await createBackup();
-      res.download(filePath, path.basename(filePath), (err) => {
-        try {
-          if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
-        } catch (_) {}
-        if (err && !res.headersSent) res.status(500).json({ error: "Ошибка отдачи" });
-      });
-    } catch (e) {
-      res.status(500).json({ error: e.message || "Ошибка backup" });
-    }
-  });
 }
 
 module.exports = {
@@ -532,6 +458,7 @@ module.exports = {
   canSeeBook,
   canEditBook,
   publicUser,
+  resetLocalPassword,
   findUserById,
   loadUsers,
   getAccessConfig,

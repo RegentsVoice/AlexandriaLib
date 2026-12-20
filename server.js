@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 const path = require("path");
+const { acquireInstanceLock } = require("./lib/instance-lock");
+acquireInstanceLock(__dirname);
 const express = require("express");
-const cors = require("cors");
+const { createRequestSecurity } = require("./lib/request-security");
 const {
   authMiddleware,
   registerAuthRoutes,
@@ -13,8 +15,7 @@ const {
 const db = require("./db");
 const { BOOKS_DIR, PUBLIC_DIR, NODE_PORT, PYTHON_PORT } = require("./lib/config");
 const { log, ensureDir } = require("./lib/utils");
-const { deleteBooksByOwner } = require("./lib/books");
-const { createBackup } = require("./lib/backup");
+const { consoleUI } = require("./lib/console-ui");
 const {
   needsSetup,
   ensureVenv,
@@ -25,25 +26,19 @@ const {
   getPythonProcess,
 } = require("./lib/setup");
 const { registerBookRoutes } = require("./routes/books");
-const { registerTtsRoutes } = require("./routes/tts");
+const { registerTtsRoutes, checkLocalTts } = require("./routes/tts");
 
 function startExpress() {
   const app = express();
-  app.use(cors({ origin: true, credentials: true }));
+  app.use(createRequestSecurity(getAccessConfig));
   app.use(express.json({ limit: "5mb" }));
   app.use(localhostOnlyMiddleware);
   app.use(authMiddleware);
   registerAuthRoutes(app);
-  registerAdminRoutes(app, { deleteBooksByOwner, createBackup });
+  registerAdminRoutes(app);
 
   app.get("/api/health", async (req, res) => {
-    let tts = false;
-    try {
-      const r = await fetch("http://127.0.0.1:" + PYTHON_PORT + "/health");
-      tts = r.ok;
-    } catch (_) {
-      tts = false;
-    }
+    const tts = await checkLocalTts();
     res.json({
       ok: true,
       tts,
@@ -61,37 +56,48 @@ function startExpress() {
     res.sendFile(path.join(PUBLIC_DIR, "index.html"));
   });
 
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const uploadError = err.name === "MulterError" || /^(Только \.txt|Только изображения)/.test(err.message || "");
+    const status = err.code === "LIMIT_FILE_SIZE" ? 413 : (err.status || (uploadError ? 400 : 500));
+    res.status(status).json({ error: status === 413 ? "Файл слишком большой" : status < 500 ? "Некорректный запрос" : "Ошибка сервера" });
+  });
+
   const cfg = getAccessConfig();
   const host = process.env.HOST || "0.0.0.0";
   app.listen(NODE_PORT, host, () => {
-    log("http://127.0.0.1:" + NODE_PORT);
-    if (cfg.localhostOnly) log("режим: только localhost (middleware)");
-    else log("режим: сеть");
+    consoleUI.ok("Библиотека запущена");
+    consoleUI.info("Адрес  http://127.0.0.1:" + NODE_PORT);
+    consoleUI.info("Доступ  " + (cfg.localhostOnly ? "только локально" : "по сети"));
   });
 }
 
 async function main() {
   const setupOnly = process.argv.includes("--setup-only");
+  consoleUI.header(setupOnly ? "Подготовка окружения" : "Библиотека и локальная озвучка");
   ensureDir(BOOKS_DIR);
 
   try {
     const mig = db.migrateFromJson();
+    db.processFileCleanup();
     if (mig.migrated) {
-      log("migrated from JSON: users=" + mig.migratedUsers + " books=" + mig.migratedBooks + " states=" + mig.migratedStates);
+      consoleUI.ok("Импорт JSON  ·  пользователей " + mig.migratedUsers + "  ·  книг " + mig.migratedBooks);
     }
   } catch (e) {
-    log("migration skip: " + (e && e.message ? e.message : e));
+    consoleUI.warn("Импорт JSON: " + (e && e.message ? e.message : e));
   }
 
   if (needsSetup()) {
-    log("first-time setup (may take several minutes)...");
+    log("Первичная подготовка окружения…");
     ensureVenv();
     installPythonDeps();
     predownloadModels();
     writeSetupMarker();
-    log("setup complete");
+    consoleUI.ok("Подготовка завершена");
   } else {
-    log("setup cached — skip");
+    consoleUI.info("Окружение готово");
+    // Explicit setup also repairs missing model files in an existing environment.
+    if (setupOnly) predownloadModels();
   }
 
   if (setupOnly) {
@@ -102,8 +108,8 @@ async function main() {
   try {
     await startPythonServer();
   } catch (err) {
-    log("TTS unavailable: " + (err && err.message ? err.message : err));
-    log("UI works; fix TTS: npm run setup");
+    consoleUI.error("Озвучка недоступна: " + (err && err.message ? err.message : err));
+    consoleUI.info("Для восстановления моделей выполните npm run setup");
   }
 
   const shutdown = () => {

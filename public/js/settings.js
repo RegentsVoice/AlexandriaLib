@@ -1,9 +1,11 @@
 function loadSettings() {
   try {
     const s = JSON.parse((localStorage.getItem("al_settings") || localStorage.getItem("sr_settings")) || "{}");
-    s.layoutMode = "spread";
-    if (!s.theme) s.theme = "sepia";
-    if (!s.pageIndicatorMode) s.pageIndicatorMode = "total";
+    if (!["auto", "page", "spread", "scroll"].includes(s.layoutMode)) s.layoutMode = "spread";
+    if (s.layoutMode === "auto") s.layoutMode = "spread";
+    s.theme = s.theme === "black" ? "dark" : ["light", "dark", "sepia"].includes(s.theme) ? s.theme : "light";
+    Object.assign(s, progressSettings(s));
+    delete s.pageIndicatorMode;
     if (s.volume == null) s.volume = 1;
     if (s.showWaveform == null) s.showWaveform = true;
     if (s.showMiniPlayer == null) s.showMiniPlayer = true;
@@ -11,8 +13,8 @@ function loadSettings() {
   } catch {
     return {
       layoutMode: "spread",
-      theme: "sepia",
-      pageIndicatorMode: "total",
+      theme: "light",
+      ...progressSettings({}),
       volume: 1,
       showWaveform: true,
       showMiniPlayer: true,
@@ -24,11 +26,41 @@ function saveSettings() {
   localStorage.setItem("al_settings", JSON.stringify(settings));
 }
 
+$("#exportSettings")?.addEventListener("click", () => {
+  const profile = { version: 1, settings: normalizeSettingsProfile(settings) };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(profile, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "alexandria-settings.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+$("#importSettings")?.addEventListener("click", () => $("#settingsFile").click());
+$("#settingsFile")?.addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 65536) throw new Error("Слишком большой файл настроек");
+    const profile = JSON.parse(await file.text());
+    if (profile?.version !== 1 || !profile.settings || typeof profile.settings !== "object" || Array.isArray(profile.settings))
+      throw new Error("Неизвестный формат настроек");
+    const next = normalizeSettingsProfile(profile.settings);
+    if (!Object.keys(next).length) throw new Error("В файле нет поддерживаемых настроек");
+    if (!confirm("Заменить настройки этого браузера?")) return;
+    settings = { layoutMode: "spread", theme: "light", volume: 1,
+      showWaveform: true, showMiniPlayer: true, ...next, ...progressSettings(next) };
+    saveSettings();
+    applySettings();
+    showToast("Настройки импортированы", "ok");
+  } catch (error) { showToast(error.message || "Ошибка импорта", "error"); }
+});
+
 function applySettings() {
   const root = document.documentElement;
   const fontSize = settings.fontSize || 18;
   const lineHeight = settings.lineHeight || 1.65;
-  const theme = settings.theme || "sepia";
+  const theme = settings.theme || "light";
   const width = settings.contentWidth || "normal";
 
   root.style.setProperty("--reader-font-size", fontSize + "px");
@@ -37,13 +69,13 @@ function applySettings() {
   const widths = { narrow: "560px", normal: "680px", wide: "860px" };
   root.style.setProperty("--reader-max-width", widths[width] || "680px");
 
-  const nextTheme = ["dark", "light", "sepia", "black"].includes(theme) ? theme : "sepia";
+  const nextTheme = ["dark", "light", "sepia"].includes(theme) ? theme : "light";
   root.setAttribute("data-theme", nextTheme);
   if (document.body) document.body.setAttribute("data-theme", nextTheme);
 
   const meta = document.querySelector('meta[name="theme-color"]');
-  const colors = { dark: "#0b0b0c", light: "#f2f2f7", sepia: "#f4ecd8", black: "#000000" };
-  if (meta) meta.setAttribute("content", colors[nextTheme] || colors.sepia);
+  const colors = { dark: "#171717", light: "#f4f4f4", sepia: "#eee7da" };
+  if (meta) meta.setAttribute("content", colors[nextTheme] || colors.light);
 
   const content = $("#readerContent");
   if (content) {
@@ -54,9 +86,8 @@ function applySettings() {
     if (width === "wide") content.classList.add("width-wide");
   }
 
-  chapterUnitsCache.clear();
-  pageCache.clear();
   applyLayoutMode();
+  if ($("#readerLayoutMode")) $("#readerLayoutMode").value = settings.layoutMode || "spread";
 
   if ($("#fontSize")) {
     $("#fontSize").value = fontSize;
@@ -66,9 +97,9 @@ function applySettings() {
     $("#lineHeight").value = lineHeight;
     $("#lineHeightVal").textContent = lineHeight;
   }
-  if ($("#themeSelect")) $("#themeSelect").value = theme;
   if ($("#contentWidth")) $("#contentWidth").value = width;
-  if ($("#pageIndicatorMode")) $("#pageIndicatorMode").value = settings.pageIndicatorMode || "total";
+  $$("[data-progress-setting]").forEach(input => { input.checked = settings[input.dataset.progressSetting]; });
+  if (typeof updatePageIndicator === "function") updatePageIndicator();
   if (typeof updateThemeSwatches === "function") updateThemeSwatches();
 
   if (settings.speaker && $("#ttsSpeaker")) $("#ttsSpeaker").value = settings.speaker;
@@ -87,6 +118,7 @@ function applySettings() {
   if ($("#settingShowWaveform")) $("#settingShowWaveform").checked = settings.showWaveform !== false;
   if ($("#settingShowMiniPlayer")) $("#settingShowMiniPlayer").checked = settings.showMiniPlayer !== false;
   if (typeof updateReaderBarTts === "function") updateReaderBarTts();
+  if (typeof renderQuickToolbar === "function") renderQuickToolbar();
 }
 
 function updateAdminTabsVisibility() {
@@ -96,21 +128,25 @@ function updateAdminTabsVisibility() {
   });
 }
 
+let settingsReturnFocus = null;
 function openSettings(tab) {
+  settingsReturnFocus = document.activeElement;
   applySettings();
   updateThemeSwatches();
   updateAdminTabsVisibility();
   const isAdmin = !!(currentUser && currentUser.isAdmin);
-  let target = tab || "text";
-  if (!isAdmin && (target === "server" || target === "users")) target = "text";
+  let target = tab || "theme";
+  if (!isAdmin && (target === "server" || target === "users")) target = "theme";
   selectSettingsTab(target);
   if (isAdmin && target === "server") loadServerConfig();
   if (isAdmin && target === "users") loadAdminUsers();
   $("#settingsOverlay").classList.remove("hidden");
+  $("#btnCloseSettings").focus();
 }
 
 function closeSettings() {
   $("#settingsOverlay").classList.add("hidden");
+  settingsReturnFocus?.focus();
 }
 
 function selectSettingsTab(name) {
@@ -127,6 +163,7 @@ function selectSettingsTab(name) {
   });
   if (name === "server" && currentUser?.isAdmin) loadServerConfig();
   if (name === "users" && currentUser?.isAdmin) loadAdminUsers();
+  if (name === "keys" && typeof renderQuickSettings === "function") renderQuickSettings();
 }
 
 async function loadServerConfig() {
@@ -168,11 +205,6 @@ let adminUsersCache = [];
 
 async function loadAdminUsers() {
   const list = $("#adminUsersList");
-  const booksPanel = $("#adminUserBooks");
-  if (booksPanel) {
-    booksPanel.classList.add("hidden");
-    booksPanel.innerHTML = "";
-  }
   if (!list) return;
   list.innerHTML = "<p class='settings-hint'>Загрузка…</p>";
   try {
@@ -203,23 +235,18 @@ function renderAdminUsersList(query) {
   list.innerHTML = users
     .map((u) => {
       const me = currentUser && currentUser.id === u.id;
-      const booksCount = u.booksCount != null ? u.booksCount : 0;
-      const privateCount = u.privateCount != null ? u.privateCount : 0;
       return `<div class="admin-user-row" data-id="${u.id}" data-username="${escapeHtml(u.username || "")}">
         <div class="admin-user-main">
           <strong>${escapeHtml(u.username)}</strong>
           ${u.isAdmin ? '<span class="admin-badge">admin</span>' : ""}
           ${me ? '<span class="admin-badge me">вы</span>' : ""}
-          <span class="admin-user-meta">${booksCount} кн. · ${privateCount} личн.</span>
         </div>
         <div class="admin-user-actions">
-          <button type="button" class="btn-primary sm" data-action="lib" data-id="${u.id}">Библиотека</button>
           ${
             !me
               ? `<button type="button" class="btn-secondary sm" data-action="admin" data-id="${u.id}" data-admin="${u.isAdmin ? "0" : "1"}">${
                   u.isAdmin ? "Снять админа" : "Сделать админом"
                 }</button>
-          <button type="button" class="btn-secondary sm" data-action="resetpwd" data-id="${u.id}">Сбросить пароль</button>
           <button type="button" class="btn-secondary sm danger" data-action="del" data-id="${u.id}">Удалить</button>`
               : ""
           }
@@ -237,10 +264,6 @@ async function onAdminUserAction(e) {
   const action = btn.dataset.action;
   const id = Number(btn.dataset.id);
   if (!Number.isFinite(id)) return;
-  if (action === "lib") {
-    await showUserLibrary(id);
-    return;
-  }
   if (action === "admin") {
     const makeAdmin = btn.dataset.admin === "1";
     try {
@@ -256,143 +279,25 @@ async function onAdminUserAction(e) {
     return;
   }
   if (action === "del") {
-    const withBooks = confirm(
-      "Удалить пользователя?\nОК — только аккаунт\nПосле этого можно будет удалить и книги отдельно.\n\nНажмите ОК, чтобы отменить."
-    );
-    if (!withBooks && !confirm("Отмена удаления?")) {
-      /* fallthrough only when first confirm true */
-    }
-    if (!withBooks) return;
-    const deleteBooks = confirm("Также удалить все его книги?");
+    if (!confirm("Удалить аккаунт, все его книги, закладки и прогресс? Это действие необратимо.")) return;
     try {
       await api("/api/admin/users/" + id, {
         method: "DELETE",
-        body: JSON.stringify({ deleteBooks }),
+        body: JSON.stringify({ confirmDeletion: true }),
       });
-      showToast(
-        deleteBooks ? "Пользователь и книги удалены" : "Пользователь удалён",
-        "ok"
-      );
+      showToast("Пользователь удалён", "ok");
       await loadAdminUsers();
       await loadBooks();
     } catch (err) {
       showToast(err.message || "Ошибка", "error");
     }
   }
-  if (action === "resetpwd") {
-    const newPassword = prompt("Новый пароль (мин. 4 символа):");
-    if (!newPassword) return;
-    try {
-      await api("/api/admin/users/" + id + "/reset-password", {
-        method: "POST",
-        body: JSON.stringify({ newPassword }),
-      });
-      showToast("Пароль сброшен", "ok");
-    } catch (err) {
-      showToast(err.message || "Ошибка", "error");
-    }
-  }
 }
 
-function closeUserLibraryModal() {
-  adminViewOpen = false;
-  adminViewBooks = [];
-  adminViewUserId = null;
-  const ov = $("#userLibraryOverlay");
-  if (ov) {
-    ov.classList.add("hidden");
-    const grid = $("#userLibraryGrid");
-    if (grid) grid.innerHTML = "";
-  }
-}
-
-async function showUserLibrary(userId) {
-  const overlay = $("#userLibraryOverlay");
-  const grid = $("#userLibraryGrid");
-  const titleEl = $("#userLibraryTitle");
-  if (!overlay || !grid) return;
-
-  adminViewOpen = true;
-  adminViewUserId = userId;
-  overlay.classList.remove("hidden");
-  grid.innerHTML =
-    '<div class="ulib-skeleton">' +
-    "<div class='ulib-skel-card'></div>".repeat(6) +
-    "</div>";
-  if (titleEl) titleEl.textContent = "Библиотека…";
-
-  try {
-    const data = await api("/api/admin/users/" + userId + "/books");
-    const user = data && data.user;
-    adminViewBooks = (data && data.books) || [];
-    if (titleEl) {
-      titleEl.textContent =
-        "Библиотека: " + (user && user.username ? user.username : "");
-    }
-
-    if (!adminViewBooks.length) {
-      grid.innerHTML =
-        "<div class='ulib-empty'><p class='settings-hint'>У пользователя нет книг</p></div>";
-      return;
-    }
-
-    grid.innerHTML = adminViewBooks
-      .map((b) => {
-        const progress = Math.round(b.progress || 0);
-        const letter = (b.title || "?").trim().charAt(0).toUpperCase();
-        const hasCover = !!b.hasCover;
-        const media = hasCover
-          ? `<img class="bc-img" src="/api/books/${b.id}/cover" alt="" loading="lazy" draggable="false" />`
-          : `<div class="bc-placeholder" style="background:${coverGradient(b.title || "")}"><span>${escapeHtml(letter)}</span></div>`;
-        const priv = b.isPrivate
-          ? `<span class="bc-private" title="Личная книга">личная</span>`
-          : "";
-        return `<article class="bc${hasCover ? " has-cover" : ""}${b.isPrivate ? " is-private" : ""}" data-id="${b.id}" role="button" tabindex="0">
-  <div class="bc-media">${media}</div>
-  <div class="bc-ui">
-    <span class="bc-progress" title="Прогресс пользователя">${progress}%</span>
-    ${priv}
-    <div class="bc-caption">
-      <div class="bc-title">${escapeHtml(b.title || "")}</div>
-      <div class="bc-author">${escapeHtml(b.author || "")}</div>
-    </div>
-  </div>
-</article>`;
-      })
-      .join("");
-
-    grid.querySelectorAll(".bc").forEach((card) => {
-      const open = () => {
-        const id = card.dataset.id;
-        if (id) openBookDetail(id);
-      };
-      card.addEventListener("click", (e) => {
-        if (e.target.closest(".bc-delete")) return;
-        open();
-      });
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          open();
-        }
-      });
-    });
-  } catch (err) {
-    grid.innerHTML = `<p class="settings-hint">${escapeHtml(err.message || "Ошибка")}</p>`;
-    showToast(err.message || "Ошибка загрузки библиотеки", "error");
-  }
-}
-
-const THEME_COLORS = {
-  dark: { bg: "#0b0b0c", fg: "#f5f5f7" },
-  light: { bg: "#f2f2f7", fg: "#1c1c1e" },
-  sepia: { bg: "#f4ecd8", fg: "#3e3226" },
-  black: { bg: "#000000", fg: "#e8e8e8" },
-};
-
-function setTheme(theme, fromEl) {
-  const next = THEME_COLORS[theme] ? theme : "sepia";
-  if ((settings.theme || "sepia") === next) {
+function setTheme(theme) {
+  if (!["light", "dark", "sepia"].includes(theme)) return;
+  const next = theme;
+  if (settings.theme === next) {
     updateThemeSwatches();
     return;
   }
@@ -403,8 +308,12 @@ function setTheme(theme, fromEl) {
 }
 
 function updateThemeSwatches() {
-  const theme = settings.theme || "sepia";
-  $$(".theme-swatch").forEach((s) => s.classList.toggle("active", s.dataset.theme === theme));
+  const theme = settings.theme || "light";
+  $$(".theme-swatch").forEach((s) => {
+    const active = s.dataset.palette === theme;
+    s.classList.toggle("active", active);
+    s.setAttribute("aria-pressed", String(active));
+  });
 }
 
 $("#btnSettings")?.addEventListener("click", () => openSettings());
@@ -422,7 +331,7 @@ $$(".settings-tab").forEach((tab) => {
 
 $$(".theme-swatch").forEach((sw) => {
   sw.addEventListener("click", () => {
-    setTheme(sw.dataset.theme, sw);
+    setTheme(sw.dataset.palette);
   });
 });
 
@@ -441,10 +350,6 @@ $("#settingShowMiniPlayer")?.addEventListener("change", (e) => {
 $("#adminUserSearch")?.addEventListener("input", (e) => {
   renderAdminUsersList(e.target.value || "");
 });
-$("#btnCloseUserLibrary")?.addEventListener("click", () => closeUserLibraryModal());
-$("#userLibraryOverlay")?.addEventListener("click", (e) => {
-  if (e.target === $("#userLibraryOverlay")) closeUserLibraryModal();
-});
 
 $("#fontSize").addEventListener("input", (e) => {
   settings.fontSize = Number(e.target.value);
@@ -460,8 +365,35 @@ $("#lineHeight").addEventListener("input", (e) => {
   saveSettings();
 });
 
-$("#themeSelect").addEventListener("change", (e) => {
-  setTheme(e.target.value, e.target);
+$("#settingsOverlay")?.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeSettings();
+  } else if (e.key === "Tab") {
+    const controls = [...$("#settingsOverlay").querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])")]
+      .filter(el => el.getClientRects().length);
+    if (!controls.length) return;
+    if (e.shiftKey && document.activeElement === controls[0]) {
+      e.preventDefault();
+      controls[controls.length - 1].focus();
+    } else if (!e.shiftKey && document.activeElement === controls[controls.length - 1]) {
+      e.preventDefault();
+      controls[0].focus();
+    }
+  }
+});
+$(".settings-tabs")?.addEventListener("keydown", e => {
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+  const tabs = [...$$(".settings-tab")].filter(t => !t.classList.contains("hidden"));
+  const index = tabs.indexOf(document.activeElement);
+  if (index < 0) return;
+  const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 :
+    (index + (["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : 1) + tabs.length) % tabs.length;
+  e.preventDefault();
+  e.stopPropagation();
+  selectSettingsTab(tabs[next].dataset.tab);
+  tabs[next].focus();
 });
 
 $("#contentWidth").addEventListener("change", (e) => {
@@ -470,8 +402,14 @@ $("#contentWidth").addEventListener("change", (e) => {
   saveSettings();
 });
 
-$("#pageIndicatorMode")?.addEventListener("change", (e) => {
-  settings.pageIndicatorMode = e.target.value;
+$("#readerLayoutMode")?.addEventListener("change", e => {
+  settings.layoutMode = e.target.value;
+  applySettings();
+  saveSettings();
+});
+
+$$('[data-progress-setting]').forEach(input => input.addEventListener("change", () => {
+  settings[input.dataset.progressSetting] = input.checked;
   saveSettings();
   updatePageIndicator();
-});
+}));

@@ -1,190 +1,234 @@
 #!/usr/bin/env bash
+# AlexandriaLib installer. Run with bash scripts/install-linux.sh or curl | bash.
 set -euo pipefail
 
-REPO_URL="${ALEXANDRIA_REPO:-https://github.com/RegentsVoice/AlexandriaLib.git}"
-REPO_NAME="AlexandriaLib"
-MIN_NODE=18
+repo_url="${ALEXANDRIA_REPO:-https://github.com/RegentsVoice/AlexandriaLib.git}"
+steps=('Git' 'Node.js' 'Python' 'Проект' 'Пакеты Node.js' 'Окружение Python' 'Пакеты TTS' 'Модели TTS')
+expected_seconds=(1 2 2 15 45 15 600 300)
+step=0
+percent=0
+step_started=0
+active_pid=''
+log_file="$(mktemp "${TMPDIR:-/tmp}/AlexandriaLib-install.XXXXXXXX.log")"
+interactive=0
+color=0
+if [[ -t 1 ]]; then
+  interactive=1
+  if [[ -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then color=1; fi
+fi
+cyan='' green='' yellow='' red='' reset=''
+if (( color )); then
+  cyan=$'\033[36m' green=$'\033[32m' yellow=$'\033[33m' red=$'\033[31m' reset=$'\033[0m'
+fi
 
-echo "AlexandriaLib installer (Linux)"
-
-need_root() {
-  if [[ "$(id -u)" -eq 0 ]]; then "$@"
-  else sudo "$@"
+bar() {
+  local estimated="${1:-}" elapsed="${2:-}" filled=$((20 * percent / 100)) left right prefix=' ' shade="$cyan"
+  printf -v left '%*s' "$filled" ''
+  printf -v right '%*s' "$((20 - filled))" ''
+  left="${left// /=}"
+  right="${right// /-}"
+  if [[ "$estimated" == '~' ]]; then prefix='~'; fi
+  if (( percent == 100 )); then shade="$green"; fi
+  printf '%s[%d/%d] %-18s [%s%s] %s%3d%%%s' "$shade" "$((step + 1))" "${#steps[@]}" "${steps[$step]}" "$left" "$right" "$prefix" "$percent" "$reset"
+  if [[ -n "$elapsed" ]]; then printf '  %s' "$elapsed"; fi
+}
+start_step() {
+  percent=0
+  step_started=$SECONDS
+  if (( interactive )); then printf '\r\033[K'; fi
+  bar
+  if (( ! interactive )); then printf '\n'; fi
+  printf '\n--- %s ---\n' "${steps[$step]}" >> "$log_file"
+}
+complete_step() {
+  if (( interactive )); then
+    local p
+    for ((p=percent+10; p<100; p+=10)); do
+      percent=$p
+      printf '\r\033[K'; bar
+      sleep 0.02
+    done
+    printf '\r\033[K'
   fi
+  percent=100
+  local duration=$((SECONDS - step_started))
+  bar '' "$(printf '%02d:%02d' "$((duration / 60))" "$((duration % 60))")"
+  printf '\n'
+  printf '  %s+%s %s\n' "$green" "$reset" "$1"
+  step=$((step + 1))
+  printf 'OK %s\n' "$1" >> "$log_file"
+}
+on_exit() {
+  local code=$?
+  if [[ -n "$active_pid" ]]; then kill "$active_pid" 2>/dev/null || true; fi
+  if (( code != 0 )); then
+    printf '\n%sОшибка установки (код %s).%s\nЖурнал: %s\n' "$red" "$code" "$reset" "$log_file" >&2
+    tail -n 12 "$log_file" >&2 || true
+  fi
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+task() {
+  # Keep stdin closed so commands cannot consume a piped installer.
+  "$@" </dev/null >>"$log_file" 2>&1 &
+  active_pid=$!
+  local started=$SECONDS tick=0 elapsed
+  if (( interactive )); then
+    while kill -0 "$active_pid" 2>/dev/null; do
+      percent=$((95 * tick / (tick + expected_seconds[step] * 4 / 3)))
+      elapsed="$(printf '%02d:%02d' "$(((SECONDS-started)/60))" "$(((SECONDS-started)%60))")"
+      printf '\r\033[K'
+      bar '~' "$elapsed"
+      sleep 0.25
+      tick=$((tick + 1))
+    done
+  fi
+  local code=0
+  wait "$active_pid" || code=$?
+  active_pid=''
+  return "$code"
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
-
-detect_distro() {
-  if [[ -f /etc/os-release ]]; then
-    . /etc/os-release
-    echo "${ID:-unknown}|${ID_LIKE:-}"
-  else
-    echo "unknown|"
+need_root() {
+  if [[ "$(id -u)" == 0 ]]; then "$@"
+  elif have sudo; then sudo "$@"
+  else printf 'Для установки пакетов требуется root или sudo.\n' >&2; return 1
   fi
 }
-
-pkg_install() {
-  local id like
-  IFS='|' read -r id like <<<"$(detect_distro)"
-  id="$(echo "$id" | tr '[:upper:]' '[:lower:]')"
-  like="$(echo "$like" | tr '[:upper:]' '[:lower:]')"
-
-  if [[ "$id" == "arch" || "$id" == "manjaro" || "$id" == "endeavouros" || "$like" == *arch* ]]; then
-    need_root pacman -Sy --needed --noconfirm "$@"
-  elif [[ "$id" == "fedora" || "$id" == "rhel" || "$id" == "centos" || "$id" == "rocky" || "$id" == "almalinux" || "$like" == *fedora* || "$like" == *rhel* ]]; then
-    need_root dnf install -y "$@"
-  elif [[ "$id" == "debian" || "$id" == "ubuntu" || "$id" == "linuxmint" || "$id" == "pop" || "$like" == *debian* || "$like" == *ubuntu* ]]; then
-    need_root apt-get update -y
-    need_root apt-get install -y "$@"
-  else
-    return 1
-  fi
+distro_family() {
+  local ID=unknown ID_LIKE=''
+  if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
+  case " $ID $ID_LIKE " in
+    *debian*|*ubuntu*|*linuxmint*|*pop*) echo debian ;;
+    *fedora*|*rhel*|*centos*|*rocky*|*almalinux*) echo fedora ;;
+    *arch*|*manjaro*|*endeavouros*) echo arch ;;
+    *) echo unknown ;;
+  esac
 }
-
-install_git() {
-  if have git; then
-    echo "git: $(git --version | head -1)"
-    return 0
-  fi
-  echo "Installing git..."
-  pkg_install git || { echo "ERROR: install git manually"; exit 1; }
+packages() {
+  case "$(distro_family)" in
+    debian)
+      need_root env DEBIAN_FRONTEND=noninteractive apt-get update
+      need_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ;;
+    fedora) need_root dnf install -y "$@" ;;
+    arch) need_root pacman -S --needed --noconfirm "$@" ;;
+    *) printf 'Дистрибутив не поддерживается. Установите вручную: %s\n' "$*" >&2; return 1 ;;
+  esac
 }
-
-install_curl() {
-  if have curl || have wget; then return 0; fi
-  echo "Installing curl..."
-  pkg_install curl || true
+node_supported() {
+  have node && have npm && node --no-warnings -e "const [a,b]=process.versions.node.split('.').map(Number); if(a<22||(a===22&&b<13)) process.exit(1); require('node:sqlite')" >/dev/null 2>&1
 }
-
-install_nodejs() {
-  if have node && have npm; then
-    local major
-    major="$(node -v | sed 's/^v//' | cut -d. -f1)"
-    if [[ "${major:-0}" -ge "$MIN_NODE" ]]; then
-      echo "Node: $(node -v), npm: $(npm -v)"
+ensure_node() {
+  if node_supported; then return; fi
+  case "$(distro_family)" in
+    debian)
+      packages ca-certificates curl gnupg
+      need_root mkdir -p /etc/apt/keyrings
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+        | need_root gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg
+      printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main' \
+        | need_root tee /etc/apt/sources.list.d/nodesource.list >/dev/null
+      packages nodejs ;;
+    fedora|arch) packages nodejs npm ;;
+    *) printf 'Установите Node.js 22.13+ и npm вручную.\n' >&2; return 1 ;;
+  esac
+  node_supported || { printf 'Нужен Node.js 22.13+ с node:sqlite. Обновите Node.js и повторите запуск.\n' >&2; return 1; }
+}
+find_python() {
+  local cmd
+  for cmd in python3.12 python3.11 python3.10 python3.9 python3; do
+    if have "$cmd" && "$cmd" -c 'import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3,9) else 1)' >/dev/null 2>&1; then
+      command -v "$cmd"
       return 0
     fi
-    echo "Node $(node -v) is too old (< $MIN_NODE), upgrading..."
-  else
-    echo "Installing Node.js..."
-  fi
-
-  local id like
-  IFS='|' read -r id like <<<"$(detect_distro)"
-  id="$(echo "$id" | tr '[:upper:]' '[:lower:]')"
-  like="$(echo "$like" | tr '[:upper:]' '[:lower:]')"
-
-  if [[ "$id" == "arch" || "$id" == "manjaro" || "$id" == "endeavouros" || "$like" == *arch* ]]; then
-    need_root pacman -Sy --needed --noconfirm nodejs npm
-  elif [[ "$id" == "fedora" || "$id" == "rhel" || "$id" == "centos" || "$id" == "rocky" || "$id" == "almalinux" || "$like" == *fedora* || "$like" == *rhel* ]]; then
-    need_root dnf install -y nodejs npm
-  elif [[ "$id" == "debian" || "$id" == "ubuntu" || "$id" == "linuxmint" || "$id" == "pop" || "$like" == *debian* || "$like" == *ubuntu* ]]; then
-    need_root apt-get update -y
-    need_root apt-get install -y ca-certificates curl gnupg
-    need_root mkdir -p /etc/apt/keyrings
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-      | need_root gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg 2>/dev/null || true
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
-      | need_root tee /etc/apt/sources.list.d/nodesource.list >/dev/null
-    need_root apt-get update -y
-    need_root apt-get install -y nodejs
-  else
-    echo "ERROR: unsupported distro. Install Node.js >= $MIN_NODE manually."
-    exit 1
-  fi
-
-  have node || { echo "ERROR: node not found after install"; exit 1; }
-  local major
-  major="$(node -v | sed 's/^v//' | cut -d. -f1)"
-  if [[ "${major:-0}" -lt "$MIN_NODE" ]]; then
-    echo "ERROR: Node.js >= $MIN_NODE required (found $(node -v))"
-    exit 1
-  fi
-  echo "Node: $(node -v)"
-}
-
-install_python() {
-  local py=""
-  for c in python3.12 python3.11 python3.10 python3.9 python3; do
-    if have "$c"; then py="$c"; break; fi
   done
-
-  if [[ -n "$py" ]]; then
-    if "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
-      echo "Python: $($py -V 2>&1)"
-      if ! "$py" -c 'import venv' 2>/dev/null; then
-        echo "Installing python3-venv..."
-        pkg_install python3-venv python3-pip || pkg_install python3-venv || true
-      fi
-      return 0
-    fi
-  fi
-
-  echo "Installing Python 3.9+..."
-  local id like
-  IFS='|' read -r id like <<<"$(detect_distro)"
-  id="$(echo "$id" | tr '[:upper:]' '[:lower:]')"
-  like="$(echo "$like" | tr '[:upper:]' '[:lower:]')"
-
-  if [[ "$id" == "arch" || "$id" == "manjaro" || "$id" == "endeavouros" || "$like" == *arch* ]]; then
-    need_root pacman -Sy --needed --noconfirm python python-pip
-  elif [[ "$id" == "fedora" || "$like" == *fedora* || "$like" == *rhel* ]]; then
-    need_root dnf install -y python3 python3-pip python3-venv
-  elif [[ "$id" == "debian" || "$id" == "ubuntu" || "$like" == *debian* || "$like" == *ubuntu* ]]; then
-    need_root apt-get update -y
-    need_root apt-get install -y python3 python3-pip python3-venv
+  return 1
+}
+ensure_python() {
+  local py
+  if py="$(find_python)"; then return; fi
+  case "$(distro_family)" in
+    debian) packages python3 python3-venv python3-pip ;;
+    fedora) packages python3 python3-pip ;;
+    arch) packages python python-pip ;;
+    *) printf 'Установите Python 3.9+ с venv и pip вручную.\n' >&2; return 1 ;;
+  esac
+  py="$(find_python)" && "$py" -c 'import venv, ensurepip' >/dev/null 2>&1 \
+    || { printf 'Не найден Python 3.9+ с venv и ensurepip.\n' >&2; return 1; }
+}
+is_project() {
+  [[ -f "$1/package.json" ]] && grep -Eq '"name"[[:space:]]*:[[:space:]]*"alexandria-lib"' "$1/package.json"
+}
+prepare_project() {
+  local target="$1"
+  if [[ -d "$target/.git" ]]; then
+    is_project "$target" || { printf 'В целевой папке другой проект.\n' >&2; return 1; }
+    git -C "$target" pull --ff-only
   else
-    echo "ERROR: install Python 3.9+ manually"
-    exit 1
+    if [[ -e "$target" ]] && { [[ ! -d "$target" ]] || [[ -n "$(ls -A "$target")" ]]; }; then
+      printf 'Целевая папка уже содержит файлы: %s\n' "$target" >&2
+      return 1
+    fi
+    mkdir -p "$(dirname "$target")"
+    git clone --depth 1 "$repo_url" "$target"
   fi
-
-  have python3 || { echo "ERROR: python3 not found"; exit 1; }
-  python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' \
-    || { echo "ERROR: Python >= 3.9 required"; exit 1; }
-  echo "Python: $(python3 -V 2>&1)"
+  is_project "$target"
 }
 
-SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
-if [[ -f package.json ]] && grep -q '"name": "alexandria-lib"' package.json 2>/dev/null; then
-  ROOT="$(pwd)"
-  echo "Using current directory"
-elif [[ -f "$(dirname "$SCRIPT_PATH")/../package.json" ]]; then
-  ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
-  echo "Using repo next to script"
+printf '\n%s  ALEXANDRIA / LIB%s\n  Установка · Linux\n  ~ Процент оценивается по времени\n' "$cyan" "$reset"
+root=''
+if is_project "$PWD"; then root="$PWD"
 else
-  install_curl
-  install_git
-  install_nodejs
-  install_python
-  TARGET="${ALEXANDRIA_DIR:-$HOME/$REPO_NAME}"
-  if [[ -d "$TARGET/.git" ]]; then
-    echo "Updating $TARGET"
-    git -C "$TARGET" pull --ff-only || true
-  else
-    echo "Cloning repository → $TARGET"
-    git clone --depth 1 "$REPO_URL" "$TARGET"
+  script_path="${BASH_SOURCE[0]:-}"
+  if [[ -n "$script_path" && -f "$script_path" ]]; then
+    candidate="$(cd "$(dirname "$script_path")/.." && pwd)"
+    if is_project "$candidate"; then root="$candidate"; fi
   fi
-  ROOT="$TARGET"
 fi
 
-cd "$ROOT"
-echo "project: $ROOT"
+start_step
+if [[ -z "$root" ]] && ! have git; then task packages git; fi
+if [[ -z "$root" ]]; then have git || { echo 'Git не найден.' >> "$log_file"; exit 1; }; fi
+if [[ -n "$root" ]]; then complete_step 'Локальная копия, Git не требуется'
+else complete_step "$(git --version)"; fi
 
-install_curl
-install_git
-install_nodejs
-install_python
+start_step
+task ensure_node
+complete_step "Node.js $(node -v)"
 
-echo "npm install..."
-npm install --no-fund --no-audit
+start_step
+task ensure_python
+ALEXANDRIA_PYTHON="$(find_python)"
+export ALEXANDRIA_PYTHON
+complete_step "$("$ALEXANDRIA_PYTHON" -V 2>&1)"
 
-echo "Python venv + pip + TTS models (first time can take several minutes)..."
-npm run setup
+start_step
+if [[ -z "$root" ]]; then
+  root="${ALEXANDRIA_DIR:-$HOME/AlexandriaLib}"
+  task prepare_project "$root"
+  root="$(cd "$root" && pwd)"
+fi
+complete_step "Проект: $root"
+cd "$root"
 
-echo ""
-echo "Installation complete"
-echo "Path:  $ROOT"
-echo "Start: cd \"$ROOT\" && npm start"
-echo "Open:  http://localhost:3000"
-echo ""
+start_step
+if [[ -f package-lock.json ]]; then task npm ci --no-fund --no-audit
+else task npm install --no-fund --no-audit; fi
+complete_step 'Зависимости Node.js готовы'
+
+start_step
+task node scripts/setup-step.js venv
+complete_step 'Окружение Python готово'
+
+start_step
+task node scripts/setup-step.js packages
+complete_step 'Пакеты TTS готовы'
+
+start_step
+task node scripts/setup-step.js models
+complete_step 'Модели TTS готовы'
+
+printf '\n  Установка завершена\n  Запуск: cd %q && npm start\n  Адрес:  http://localhost:8766\n  Журнал: %s\n' "$root" "$log_file"

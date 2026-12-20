@@ -23,7 +23,7 @@ let waveAudioCtx = null;
 function setPlayIcon(playing) {
   const href = playing ? "#i-pause" : "#i-play";
   const title = playing ? "Пауза" : "Слушать";
-  ["#btnTtsPlay", "#btnBarTtsPlay"].forEach((sel) => {
+  ["#btnTtsPlay", "#btnBarTtsPlay", "#btnQuickPlay"].forEach((sel) => {
     const btn = $(sel);
     if (!btn) return;
     btn.innerHTML = `<svg class="icon icon-play"><use href="${href}"/></svg>`;
@@ -100,9 +100,9 @@ function startWaveform() {
       const bh = Math.max(2, v * (h - 4));
       const x = i * (barW + gap);
       const y = (h - bh) / 2;
-      ctx.fillStyle = getComputedStyle(document.documentElement)
+      ctx.fillStyle = getComputedStyle(document.body)
         .getPropertyValue("--accent")
-        .trim() || "#0a84ff";
+        .trim() || "#888888";
       ctx.globalAlpha = 0.35 + v * 0.65;
       ctx.fillRect(x, y, barW, bh);
     }
@@ -199,7 +199,47 @@ function openTtsPanel() {
   $("#btnTtsPanel").classList.add("active");
   document.body.classList.add("tts-pick-mode");
   if (typeof updateSleepLabel === "function") updateSleepLabel();
+  if (ttsStopped) checkTtsConnection();
 }
+
+async function checkTtsConnection() {
+  if (!ttsStatus) return;
+  const generation = ttsGeneration;
+  ttsStatus.textContent = "Проверка локальной озвучки…";
+  try {
+    const response = await fetch("/api/tts/diagnostics", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error("health");
+    const health = await response.json();
+    if (generation !== ttsGeneration || !ttsStopped || !ttsPanelOpen) return;
+    ttsStatus.textContent = health.state === "ready"
+      ? "Сервис готов · " + (health.accentizer ? "RUAccent" : "ударения Silero")
+      : health.state === "timeout" ? "Сервис не ответил вовремя. Проверьте терминал сервера."
+      : health.state === "invalid" ? "Сервис вернул неверный ответ. Перезапустите сервер."
+      : "Сервис недоступен. Проверьте терминал и доступ к 127.0.0.1:8765 в настройках VPN.";
+  } catch (_) {
+    if (generation === ttsGeneration && ttsStopped && ttsPanelOpen) {
+      ttsStatus.textContent = "Нет связи с локальным сервером. Проверьте доступ к 127.0.0.1 через VPN.";
+    }
+  }
+}
+
+$("#btnTtsDiagnose")?.addEventListener("click", async () => {
+  const button = $("#btnTtsDiagnose");
+  button.disabled = true;
+  ttsStatus.textContent = "Проверка синтеза…";
+  try {
+    const response = await fetch("/api/tts/tts", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "Проверка озвучки.", speaker: getTtsSpeaker(), speed: 1 }),
+      signal: AbortSignal.timeout(180000) });
+    if (!response.ok) throw new Error("Синтез вернул ошибку " + response.status);
+    const audio = await response.arrayBuffer();
+    if (!audio.byteLength) throw new Error("Сервис вернул пустое аудио");
+    ttsStatus.textContent = "Синтез работает · " + Math.round(audio.byteLength / 1024) + " КБ";
+  } catch (error) {
+    ttsStatus.textContent = "Проверка не удалась: " + error.message;
+  } finally { button.disabled = false; }
+});
 
 function closeTtsPanel() {
   ttsPanelOpen = false;
@@ -238,10 +278,16 @@ function onTtsPlayClick() {
   const hasAudio = ttsAudio && ttsAudio.src && !ttsStopped && isSpeaking;
   if (hasAudio) {
     if (ttsAudio.paused) {
-      ttsAudio.play().catch(() => {});
-      setPlayIcon(true);
-      setScrollLock(true);
-      updateMediaSession("playing");
+      ttsAudio.play().then(() => {
+        isSpeaking = true;
+        setPlayIcon(true);
+        setScrollLock(true);
+        updateMediaSession("playing");
+        if (ttsStatus) ttsStatus.textContent = `${ttsPos + 1} / ${ttsSentences.length}`;
+      }).catch(() => {
+        if (ttsStatus) ttsStatus.textContent = "Не удалось запустить аудио";
+        if (typeof showToast === "function") showToast("Не удалось запустить аудио", "error");
+      });
     } else {
       ttsAudio.pause();
       setPlayIcon(false);
@@ -321,77 +367,6 @@ function jumpToQueueIndex(index) {
   beginQueue(rest);
 }
 
-function findPageIndexForSentence(ch, si) {
-  if (!pageMetrics.pages || !pageMetrics.pages.length) return -1;
-  const chMark = `data-ch="${ch}"`;
-  const siMark = `data-si="${si}"`;
-  for (let i = 0; i < pageMetrics.pages.length; i++) {
-    const html = pageMetrics.pages[i];
-    if (html.includes(chMark) && html.includes(siMark)) return i;
-  }
-  return -1;
-}
-
-function findUnitIndexForSentence(ch, si) {
-  const units = chapterUnits(ch);
-  for (let i = 0; i < units.length; i++) {
-    if (
-      units[i].type === "sentence" &&
-      units[i].html.includes(`data-ch="${ch}"`) &&
-      units[i].html.includes(`data-si="${si}"`)
-    ) {
-      return i;
-    }
-  }
-  return 0;
-}
-
-function ensureSentencePageVisible(ch, si) {
-  if (document.querySelector(`.sentence[data-ch="${ch}"][data-si="${si}"]`)) return;
-  currentChapterIndex = ch;
-  const u = findUnitIndexForSentence(ch, si);
-  if (typeof seekToUnit === "function" && typeof showPageAtIndex === "function") {
-    seekToUnit(ch, u);
-    showPageAtIndex(pageIndex, false);
-    return;
-  }
-  pageHistory = [];
-  pageCursor = { ch, u };
-  if (typeof buildChapterPages === "function") buildChapterPages(true);
-}
-
-function highlightSentence(ch, si) {
-  if (ch == null || si == null) return;
-  const already = document.querySelector(
-    `.sentence.active[data-ch="${ch}"][data-si="${si}"]`
-  );
-  if (already) {
-    already.classList.remove("hover", "picked");
-    return;
-  }
-  $$(".sentence.active, .sentence.picked, .sentence.hover").forEach((el) => {
-    el.classList.remove("active", "picked", "hover");
-  });
-  ensureSentencePageVisible(ch, si);
-  const el = document.querySelector(`.sentence[data-ch="${ch}"][data-si="${si}"]`);
-  if (el) {
-    el.classList.add("active");
-    el.classList.remove("hover", "picked");
-  }
-}
-
-function scrollSentenceIntoView(el, force = false) {}
-
-function clearHighlight() {
-  $$(".sentence.active, .sentence.picked, .sentence.hover").forEach((el) => {
-    el.classList.remove("active", "picked", "hover");
-  });
-  try {
-    const sel = window.getSelection && window.getSelection();
-    if (sel && sel.removeAllRanges) sel.removeAllRanges();
-  } catch (_) {}
-}
-
 function setScrollLock(on) {
   const content = $("#readerContent");
   if (!content) return;
@@ -419,7 +394,6 @@ function sanitizeTtsText(text) {
   t = t.replace(/\s+/g, " ").trim();
   t = t.replace(/\s+([,.;:!?…])/g, "$1");
   if (!t) return "";
-  if (t.length > 800) t = t.slice(0, 800);
   if (!/[0-9A-Za-zА-Яа-яЁё]/.test(t)) return "";
   if (!/[.!?…:]$/.test(t) && /[0-9A-Za-zА-Яа-яЁё]$/.test(t)) t = t + ".";
   return t;
@@ -496,7 +470,7 @@ function fillPrefetch(gen) {
   if (!ttsAbort) ttsAbort = new AbortController();
   const signal = ttsAbort.signal;
 
-  const start = ttsPos;
+  const start = ttsPos + 1;
   const end = Math.min(ttsSentences.length, ttsPos + 1 + TTS_PREFETCH_AHEAD);
 
   for (let i = start; i < end; i++) {
@@ -531,8 +505,13 @@ function fillPrefetch(gen) {
   }
 }
 
-function advanceToChapter(chIndex, fromEnd) {
+async function advanceToChapter(chIndex, fromEnd) {
   if (!currentBook || chIndex < 0 || chIndex >= currentBook.chapters.length) return false;
+  const book = currentBook;
+  const generation = ttsGeneration;
+  try { await ReaderLoader.ensure(book, chIndex, readerState.chapter); }
+  catch (error) { showToast(error.message, "error"); return false; }
+  if (currentBook !== book || generation !== ttsGeneration || ttsStopped) return false;
   if (sleepStopAtChapterEnd && !fromEnd) {
     clearSleepTimer(true);
     finishTts();
@@ -544,7 +523,7 @@ function advanceToChapter(chIndex, fromEnd) {
   if (!list.length) {
     const next = chIndex + (fromEnd ? -1 : 1);
     if (next !== chIndex && next >= 0 && next < currentBook.chapters.length) {
-      return advanceToChapter(next, fromEnd);
+      return await advanceToChapter(next, fromEnd);
     }
     return false;
   }
@@ -579,10 +558,10 @@ async function playAt(pos, gen) {
     }
     clearPrefetch();
     const nextCh = (Number.isFinite(lastCh) ? lastCh : currentChapterIndex) + 1;
-    setTimeout(() => {
+    setTimeout(async () => {
       if (ttsStopped) return;
       if (gen !== ttsGeneration) return;
-      if (!advanceToChapter(nextCh, false)) finishTts();
+      if (!await advanceToChapter(nextCh, false) && gen === ttsGeneration) finishTts();
     }, 20);
     return;
   }
@@ -599,16 +578,7 @@ async function playAt(pos, gen) {
     currentBook.lastTts = { ch: item.ch, si: item.si };
   }
   saveProgressDebounced();
-  if (typeof saveProgress === "function") {
-    clearTimeout(progressTimer);
-    progressTimer = setTimeout(() => {
-      saveProgress();
-    }, 400);
-  }
-
   if (ttsStatus) ttsStatus.textContent = `${pos + 1} / ${ttsSentences.length}`;
-
-  fillPrefetch(gen);
 
   let url = null;
   let fromCache = false;
@@ -624,7 +594,9 @@ async function playAt(pos, gen) {
       $("#btnTtsPlay").disabled = true;
       if (ttsStatus) ttsStatus.textContent = `Генерация ${pos + 1}/${ttsSentences.length}...`;
       if (!ttsAbort) ttsAbort = new AbortController();
-      url = await fetchSentenceAudio(item.text, gen, { signal: ttsAbort.signal });
+      const audioPromise = fetchSentenceAudio(item.text, gen, { signal: ttsAbort.signal });
+      fillPrefetch(gen);
+      url = await audioPromise;
       if (gen !== ttsGeneration) {
         try { URL.revokeObjectURL(url); } catch (_) {}
         return;
@@ -639,6 +611,7 @@ async function playAt(pos, gen) {
     if (typeof showToast === "function") showToast(msg, "error");
     highlightSentence(item.ch, item.si);
     isSpeaking = false;
+    ttsStopped = true;
     setPlayIcon(false);
     setScrollLock(false);
     updateReaderBarTts();
@@ -663,6 +636,7 @@ async function playAt(pos, gen) {
     if (typeof showToast === "function") showToast("Ошибка воспроизведения", "error");
     highlightSentence(item.ch, item.si);
     isSpeaking = false;
+    ttsStopped = true;
     setPlayIcon(false);
     setScrollLock(false);
     updateReaderBarTts();
@@ -686,9 +660,21 @@ async function playAt(pos, gen) {
         : `${pos + 1} / ${ttsSentences.length}`;
     }
   } catch (err) {
-    if (ttsStatus) ttsStatus.textContent = "Воспроизведение: " + err.message;
-    if (!ttsStopped && gen === ttsGeneration) playAt(pos + 1, gen);
-    else finishTts();
+    if (gen !== ttsGeneration || ttsStopped) return;
+    isSpeaking = false;
+    setPlayIcon(false);
+    setScrollLock(false);
+    if (err.name === "NotAllowedError") {
+      // Keep the generated audio ready for the next explicit play gesture.
+      isSpeaking = true;
+      if (ttsStatus) ttsStatus.textContent = "Нажмите «Слушать» для запуска аудио";
+      if (typeof showToast === "function") showToast("Нажмите «Слушать» для запуска аудио");
+    } else {
+      ttsStopped = true;
+      if (ttsStatus) ttsStatus.textContent = "Ошибка воспроизведения";
+      if (typeof showToast === "function") showToast("Ошибка воспроизведения", "error");
+    }
+    updateReaderBarTts();
   }
 }
 
@@ -726,22 +712,10 @@ function beginQueue(sentences) {
   updateReaderBarTts();
   if (ttsStatus) ttsStatus.textContent = "Генерация…";
   ttsAbort = new AbortController();
-  fillPrefetch(gen);
   setTimeout(() => {
     if (gen !== ttsGeneration || ttsStopped) return;
     playAt(0, gen);
   }, 10);
-}
-
-function collectFromVisiblePage() {
-  const nodes = [...document.querySelectorAll("#readerContent .sentence")];
-  if (!nodes.length) return null;
-  const first = nodes[0];
-  const ch = Number(first.dataset.ch);
-  const si = Number(first.dataset.si);
-  const text = (first.textContent || "").replace(/\s+/g, " ").trim();
-  if (!Number.isFinite(ch) || !Number.isFinite(si)) return null;
-  return collectFromPick(ch, si, text);
 }
 
 function collectFromResume(ch, si) {
@@ -782,17 +756,24 @@ function collectFromResume(ch, si) {
   return [];
 }
 
-function startTtsFromLastOrChapter() {
+async function startTtsFromLastOrChapter() {
+  const generation = ttsGeneration;
   const lt = typeof currentBook !== "undefined" && currentBook && currentBook.lastTts;
   if (lt && lt.ch != null && lt.si != null) {
     const ch = Number(lt.ch);
     const si = Number(lt.si);
     if (Number.isFinite(ch) && Number.isFinite(si)) {
-      const list = collectFromResume(ch, si);
+      const book = currentBook;
+      let target = Math.max(0, Math.min(book.chapters.length - 1, Math.trunc(ch)));
+      while (target < book.chapters.length - 1 && book.chapters[target].titleOnly) target++;
+      try { await ReaderLoader.ensure(book, target, readerState.chapter); }
+      catch (error) { showToast(error.message, "error"); return; }
+      if (currentBook !== book || generation !== ttsGeneration) return;
+      const list = collectFromResume(target, target === ch ? si : 0);
       if (list && list.length) {
         ttsPicked = null;
         try {
-          ensureSentencePageVisible(list[0].ch, list[0].si);
+          highlightSentence(list[0].ch, list[0].si);
         } catch (_) {}
         beginQueue(list);
         return;

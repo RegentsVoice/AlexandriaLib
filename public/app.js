@@ -40,14 +40,14 @@ function updateUserBadge() {
 
 async function refreshPublicConfig() {
   try {
-    const cfg = await fetch("/api/auth/public-config", {
+    const cfg = await fetch("/api/auth/config", {
       credentials: "same-origin",
     }).then((r) => r.json());
     const regTab = document.querySelector('.auth-tab[data-auth-tab="register"]');
     if (regTab) {
-      regTab.classList.toggle("hidden", cfg.registrationOpen === false);
+      regTab.classList.toggle("hidden", cfg.registrationDisabled === true);
     }
-    if (cfg.registrationOpen === false && authMode === "register") {
+    if (cfg.registrationDisabled === true && authMode === "register") {
       setAuthMode("login");
     }
   } catch (_) {}
@@ -63,7 +63,11 @@ function setAuthMode(mode) {
   const confirmWrap = $("#authConfirmWrap");
   const confirm = $("#authPasswordConfirm");
   if (submit) submit.textContent = authMode === "register" ? "Создать аккаунт" : "Войти";
-  if (pass) pass.autocomplete = authMode === "register" ? "new-password" : "current-password";
+  if (pass) {
+    pass.autocomplete = authMode === "register" ? "new-password" : "current-password";
+    pass.minLength = authMode === "register" ? 8 : 4;
+    pass.maxLength = 1024;
+  }
   if (confirmWrap) confirmWrap.classList.toggle("hidden", authMode !== "register");
   if (confirm) {
     confirm.required = authMode === "register";
@@ -79,7 +83,7 @@ function setAuthMode(mode) {
 async function checkAuth() {
   try {
     const data = await fetch("/api/auth/me", { credentials: "same-origin" }).then((r) => r.json());
-    if (data.authenticated && data.user) {
+    if (data.user) {
       currentUser = data.user;
       showLibraryView();
       await loadBooks();
@@ -140,6 +144,8 @@ async function handleLogout() {
   } catch (_) {}
   currentUser = null;
   books = [];
+  currentBook = null;
+  detailBookId = null;
   stopTts(false);
   showAuthView();
 }
@@ -180,6 +186,7 @@ window.addEventListener("resize", () => {
 });
 
 $("#btnBack").addEventListener("click", async () => {
+  if ($("#readerView").classList.contains("reader-fullscreen")) setReaderFullscreen(false);
   stopTts();
   closeTtsPanel();
   await saveProgress();
@@ -195,6 +202,11 @@ $("#btnBack").addEventListener("click", async () => {
 });
 
 $("#btnDetailBack")?.addEventListener("click", () => {
+  if ($("#bookDetailView").classList.contains("detail-editing")) {
+    const book = findBookById(detailBookId);
+    if (book) renderBookDetail(bookForCurrentUserView(book));
+    return;
+  }
   closeBookDetail();
 });
 $("#btnDetailRead")?.addEventListener("click", async () => {
@@ -205,7 +217,7 @@ $("#btnDetailRead")?.addEventListener("click", async () => {
       await api("/api/books/" + detailBookId + "/progress", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chapterIndex: 0, charOffset: 0, progress: 0 }),
+        body: JSON.stringify({ chapterIndex: 0, charOffset: 0, progress: 0, lastTts: null }),
       });
     }
     await openBook(detailBookId);
@@ -226,32 +238,24 @@ $("#btnDetailDelete")?.addEventListener("click", async () => {
   if (!confirm("Удалить книгу?")) return;
   try {
     const id = detailBookId;
-    const fromAdmin = adminViewOpen;
-    const uid = adminViewUserId;
     await api("/api/books/" + id, { method: "DELETE" });
     showToast("Книга удалена", "ok", 2500);
     closeBookDetail();
     await loadBooks();
-    if (fromAdmin && uid) await showUserLibrary(uid);
   } catch (err) {
     showToast(err.message || "Ошибка удаления", "error");
   }
 });
 
 document.addEventListener("keydown", (e) => {
+  if (!$("#settingsOverlay")?.classList.contains("hidden")) return;
   const tag = (e.target && e.target.tagName) || "";
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable) return;
+  if (typeof handleQuickShortcut === "function" && handleQuickShortcut(e)) return;
 
   const inReader = !$("#readerView")?.classList.contains("hidden");
 
-  if (e.code === "Space") {
-    if (!inReader) return;
-    e.preventDefault();
-    $("#btnTtsPlay")?.click();
-    return;
-  }
-  
-  if (e.code === "ArrowLeft" || e.code === "ArrowUp") {
+  if (["ArrowLeft", "ArrowUp"].includes(e.key) || ["ArrowLeft", "ArrowUp"].includes(e.code)) {
     if (!inReader) return;
     e.preventDefault();
     if (isTtsActivelyPlaying()) {
@@ -264,7 +268,7 @@ document.addEventListener("keydown", (e) => {
     }
     return;
   }
-  if (e.code === "ArrowRight" || e.code === "ArrowDown") {
+  if (["ArrowRight", "ArrowDown"].includes(e.key) || ["ArrowRight", "ArrowDown"].includes(e.code)) {
     if (!inReader) return;
     e.preventDefault();
     if (isTtsActivelyPlaying()) {
@@ -275,11 +279,6 @@ document.addEventListener("keydown", (e) => {
       const c = $("#readerContent");
       if (c) c.scrollBy({ top: Math.max(120, c.clientHeight * 0.85), behavior: "smooth" });
     }
-    return;
-  }
-  if (e.code === "KeyT" && inReader) {
-    e.preventDefault();
-    $("#btnToc")?.click();
     return;
   }
   if (e.code === "Escape") {
@@ -306,21 +305,13 @@ if (libStatusSelect) {
   });
 }
 
-const libScopeSelect = $("#libScope");
-if (libScopeSelect) {
-  libScopeSelect.value = libScope || "all";
-  libScopeSelect.addEventListener("change", () => {
-    libScope = libScopeSelect.value || "all";
-    renderLibrary();
-  });
-}
 
 $("#btnChangePassword")?.addEventListener("click", async () => {
   const oldPassword = $("#pwdOld")?.value || "";
   const newPassword = $("#pwdNew")?.value || "";
   const newConfirm = $("#pwdNewConfirm")?.value || "";
-  if (!newPassword || newPassword.length < 4) {
-    showToast("Новый пароль: минимум 4 символа", "error");
+  if (!newPassword || newPassword.length < 8 || newPassword.length > 1024) {
+    showToast("Новый пароль: от 8 до 1024 символов", "error");
     return;
   }
   if (newPassword !== newConfirm) {
@@ -341,17 +332,44 @@ $("#btnChangePassword")?.addEventListener("click", async () => {
   }
 });
 
-$("#btnDownloadBackup")?.addEventListener("click", () => {
-  window.location.href = "/api/admin/backup";
+
+
+$("#btnDetailEdit")?.addEventListener("click", () => {
+  setDetailEditing(true);
+  $("#detailTitle").focus();
 });
-
-
-$("#detailStatus")?.addEventListener("change", () => scheduleDetailSave());
-$("#detailIsPrivate")?.addEventListener("change", () => scheduleDetailSave());
-["#detailTitle", "#detailAuthor", "#detailSeries", "#detailYear", "#detailDesc"].forEach((sel) => {
-  const el = $(sel);
-  if (!el) return;
-  el.addEventListener("blur", () => scheduleDetailSave());
+$("#btnDetailCancel")?.addEventListener("click", () => {
+  const book = findBookById(detailBookId);
+  if (book) renderBookDetail(bookForCurrentUserView(book));
+});
+$("#btnDetailSave")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const id = detailBookId;
+  button.disabled = true;
+  try {
+    if (await saveDetailBook() && detailBookId === id) {
+      const book = findBookById(id);
+      if (book) renderBookDetail(bookForCurrentUserView(book));
+    }
+  } finally { button.disabled = false; }
+});
+$("#detailStatus")?.addEventListener("change", async (event) => {
+  const select = event.currentTarget;
+  const id = detailBookId;
+  const book = findBookById(id);
+  if (!book) return;
+  select.disabled = true;
+  try {
+    await api("/api/books/" + id, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: select.value }),
+    });
+    await loadBooks();
+    showToast("Статус сохранён", "ok", 1800);
+  } catch (err) {
+    select.value = bookStatus(book);
+    showToast(err.message || "Ошибка сохранения", "error");
+  } finally { select.disabled = false; }
 });
 
 $("#libSearch")?.addEventListener("input", (e) => {

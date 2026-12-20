@@ -22,6 +22,13 @@ def apply() -> None:
     except ImportError:
         return
 
+    if os.name == "nt":
+        # Windows can allow a probe link yet reject a later cache link with
+        # WinError 1314. Ask Hugging Face to use its copy/move fallback.
+        from huggingface_hub import file_download
+
+        file_download.are_symlinks_supported = lambda cache_dir=None: False
+
     for name in ("hf_hub_download", "snapshot_download", "try_to_load_from_cache"):
         fn = getattr(hub, name, None)
         if not callable(fn) or getattr(fn, "_al_patched", False):

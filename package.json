@@ -1,11 +1,18 @@
 {
   "name": "alexandria-lib",
-  "version": "2.1.1",
+  "version": "3.0.0",
   "description": "AlexandriaLib — self-hosted ebook library & reader with TTS (txt, fb2, epub)",
   "main": "server.js",
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
     "start": "node server.js",
-    "setup": "node server.js --setup-only"
+    "setup": "node server.js --setup-only",
+    "test": "node scripts/run-tests.js",
+    "test:node": "node scripts/run-tests.js node",
+    "test:python": "node scripts/run-tests.js python",
+    "backup:create": "node scripts/maintenance.js create",
+    "backup:restore": "node scripts/maintenance.js restore",
+    "account:reset": "node scripts/maintenance.js reset"
   },
   "dependencies": {
     "express": "^4.21.0",

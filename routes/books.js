@@ -10,6 +10,11 @@ const {
 } = require("../auth");
 const { BOOKS_DIR } = require("../lib/config");
 const { log, exists, ensureDir, decodeOriginalName } = require("../lib/utils");
+const { removeGeneratedTitles } = require("../lib/parsers");
+const { findDuplicate } = require("../lib/book-duplicates");
+const { validReadingPosition } = require("../lib/reading-position");
+const { ensureChapterStore, readChapter } = require("../lib/chapter-store");
+const { searchChapters } = require("../lib/chapter-search");
 const {
   publicBookForUser,
   removeBookFiles,
@@ -22,6 +27,55 @@ const {
   parseEpubAsync,
   extractFb2Cover,
 } = require("../lib/books");
+
+const sourceTitlesCache = new Map();
+const preparingSources = new Map();
+
+async function prepareChapterStore(book) {
+  let source = getChaptersPath(book.id, false);
+  if (!exists(source)) {
+    if (!preparingSources.has(book.id)) {
+      const task = (async () => {
+        const file = getBookPath(book);
+        const parsed = book.format === "epub" ? await parseEpubAsync(file, book.filename)
+          : parseBook(file, book.filename, book.format);
+        const target = getChaptersPath(book.id, true);
+        ensureDir(path.dirname(target));
+        fs.writeFileSync(target + ".tmp", JSON.stringify(parsed.chapters), "utf8");
+        fs.renameSync(target + ".tmp", target);
+        db.updateBook(book.id, { chaptersCount: parsed.chapters.length,
+          pageCount: estimatePageCount(parsed.chapters) });
+      })();
+      preparingSources.set(book.id, task);
+      task.finally(() => preparingSources.delete(book.id)).catch(() => {});
+    }
+    await preparingSources.get(book.id);
+    source = getChaptersPath(book.id, false);
+  }
+  return ensureChapterStore(source, path.join(bookDir(book.id), "reader-cache-v1"),
+    chapters => displayChapterTitles(book, chapters));
+}
+async function displayChapterTitles(book, chapters) {
+  if (!["fb2", "epub"].includes(book.format) ||
+      !chapters.some((ch, i) => ch.title === "Глава " + (i + 1))) return chapters;
+  try {
+    const file = getBookPath(book);
+    const stat = fs.statSync(file);
+    const key = file + ":" + stat.size + ":" + stat.mtimeMs;
+    let source = sourceTitlesCache.get(key);
+    if (!source) {
+      const parsed = book.format === "epub" ? await parseEpubAsync(file, book.filename)
+        : parseBook(file, book.filename, book.format);
+      source = parsed.chapters.map(ch => ({ title: ch.title, text: ch.text.slice(0, 1000) }));
+      if (sourceTitlesCache.size >= 16) sourceTitlesCache.delete(sourceTitlesCache.keys().next().value);
+      sourceTitlesCache.set(key, source);
+    }
+    return removeGeneratedTitles(chapters, source);
+  } catch (err) {
+    log("chapter titles: " + err.message);
+    return chapters;
+  }
+}
 
 function createUpload() {
   const storage = multer.diskStorage({
@@ -58,9 +112,11 @@ function registerBookRoutes(app) {
 
   app.get("/api/books", requireAuth, (req, res) => {
     const lib = db.loadBooks();
+    const user = db.findUserById(req.user.id);
+    const states = db.getUserBookSummaries(user);
     const list = lib
       .filter((b) => canSeeBook(b, req.user))
-      .map((b) => publicBookForUser(b, req.user));
+      .map((b) => publicBookForUser(b, user, states));
     res.json(list);
   });
 
@@ -76,12 +132,17 @@ function registerBookRoutes(app) {
       const id = req._bookId || path.basename(path.dirname(req.file.path));
       const dir = bookDir(id);
       ensureDir(dir);
-      const isPrivate =
-        req.body &&
-        (req.body.isPrivate === true ||
-          req.body.isPrivate === "true" ||
-          req.body.isPrivate === "1" ||
-          req.body.isPrivate === "on");
+      const isPrivate = true;
+
+      if (req.query.allowDuplicate !== "1") {
+        const duplicate = await findDuplicate(req.file.path,
+          db.loadBooks().filter(b => b.ownerId === req.user.id), getBookPath);
+        if (duplicate) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          return res.status(409).json({ error: "Этот файл уже есть в вашей библиотеке",
+            duplicate: { id: duplicate.id, title: duplicate.title } });
+        }
+      }
 
       let parsed;
       let coverFile = null;
@@ -141,11 +202,46 @@ function registerBookRoutes(app) {
       });
     } catch (err) {
       log("upload error: " + err.message);
-      if (req.file && exists(req.file.path)) {
-        try { fs.unlinkSync(req.file.path); } catch (_) {}
+      if (req._bookId && req.file) {
+        try { fs.rmSync(bookDir(req._bookId), { recursive: true, force: true }); } catch (_) {}
       }
       res.status(400).json({ error: err.message || "Ошибка загрузки" });
     }
+  });
+
+  app.get("/api/books/:id/manifest", requireAuth, async (req, res) => {
+    try {
+      const book = db.getBookById(req.params.id);
+      if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+      const store = await prepareChapterStore(book);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({ ...publicBookForUser(db.getBookById(book.id), req.user),
+        chapters: store.index.chapters, totalLength: store.index.total });
+    } catch (error) { res.status(500).json({ error: error.message }); }
+  });
+  app.get("/api/books/:id/chapters/:index", requireAuth, async (req, res) => {
+    try {
+      const book = db.getBookById(req.params.id);
+      if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+      const index = Number(req.params.index);
+      const store = await prepareChapterStore(book);
+      const chapter = await readChapter(store, index);
+      if (!chapter) return res.status(404).end();
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(chapter);
+    } catch (error) { res.status(500).json({ error: error.message }); }
+  });
+  app.get("/api/books/:id/search", requireAuth, async (req, res) => {
+    try {
+      const book = db.getBookById(req.params.id);
+      if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+      const query = String(req.query.q || "").trim();
+      if (query.length < 2 || query.length > 200) return res.status(400).json({ error: "Запрос: 2–200 символов" });
+      const store = await prepareChapterStore(book);
+      const results = await searchChapters(store, query);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(results);
+    } catch (error) { res.status(500).json({ error: error.message }); }
   });
 
   app.get("/api/books/:id", requireAuth, async (req, res) => {
@@ -181,6 +277,8 @@ function registerBookRoutes(app) {
         book.pageCount = pc;
       }
 
+      chapters = await displayChapterTitles(book, chapters || []);
+
       const pub = publicBookForUser(book, req.user);
       res.json({
         ...pub,
@@ -199,6 +297,68 @@ function registerBookRoutes(app) {
     const p = getCoverPath(book);
     if (!p || !exists(p)) return res.status(404).end();
     res.sendFile(p);
+  });
+
+  app.post("/api/books/:id/bookmarks", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+    const { chapterIndex, charOffset, label } = req.body || {};
+    if (!Number.isInteger(chapterIndex) || chapterIndex < 0 || chapterIndex >= book.chaptersCount ||
+        !Number.isInteger(charOffset) || charOffset < 0) {
+      return res.status(400).json({ error: "Неверная позиция" });
+    }
+    const user = db.findUserById(req.user.id);
+    const bookmark = { id: uuidv4(), chapterIndex, charOffset, label: String(label || "").slice(0, 2000), createdAt: Date.now() };
+    db.addBookmark(user, book.id, bookmark);
+    res.json(bookmark);
+  });
+
+  app.delete("/api/books/:id/bookmarks/:bookmarkId", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+    db.deleteBookmark(db.findUserById(req.user.id), book.id, req.params.bookmarkId);
+    res.json({ ok: true });
+  });
+
+  const annotationColors = ["yellow", "green", "blue", "pink"];
+  app.get("/api/books/:id/annotations", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(db.listAnnotations(db.findUserById(req.user.id), book.id));
+  });
+  app.post("/api/books/:id/annotations", requireAuth, async (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+    const { chapterIndex, start, end, color, comment = "" } = req.body || {};
+    if (!Number.isSafeInteger(chapterIndex) || chapterIndex < 0 ||
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
+        end - start > 2000 || !annotationColors.includes(color) || typeof comment !== "string" || comment.length > 4000)
+      return res.status(400).json({ error: "Неверное выделение" });
+    try {
+      const chapter = await readChapter(await prepareChapterStore(book), chapterIndex);
+      if (!chapter || end > chapter.text.length) return res.status(400).json({ error: "Неверная позиция" });
+      const annotation = { id: uuidv4(), chapterIndex, start, end, color,
+        quote: chapter.text.slice(start, end), comment, createdAt: Date.now() };
+      db.addAnnotation(db.findUserById(req.user.id), book.id, annotation);
+      res.json(annotation);
+    } catch (error) { res.status(500).json({ error: error.message }); }
+  });
+  app.patch("/api/books/:id/annotations/:annotationId", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+    const { color, comment } = req.body || {};
+    if (!annotationColors.includes(color) || typeof comment !== "string" || comment.length > 4000)
+      return res.status(400).json({ error: "Неверная заметка" });
+    if (!db.updateAnnotation(db.findUserById(req.user.id), book.id, req.params.annotationId, color, comment))
+      return res.status(404).end();
+    res.json({ ok: true });
+  });
+  app.delete("/api/books/:id/annotations/:annotationId", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+    db.deleteAnnotation(db.findUserById(req.user.id), book.id, req.params.annotationId);
+    res.json({ ok: true });
   });
 
   const coverUpload = multer({
@@ -231,6 +391,9 @@ function registerBookRoutes(app) {
     "/api/books/:id/cover",
     requireAuth,
     (req, res, next) => {
+      const book = db.getBookById(req.params.id);
+      if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+      if (!canEditBook(book, req.user)) return res.status(403).json({ error: "Нет прав" });
       coverUpload.single("cover")(req, res, (err) => {
         if (err) {
           return res.status(400).json({ error: err.message || "Ошибка загрузки" });
@@ -320,9 +483,6 @@ function registerBookRoutes(app) {
           fields.year = y ? Number(y) || null : null;
         }
         if (description != null) fields.description = String(description).trim();
-        if (isPrivate != null) {
-          fields.isPrivate = !!(isPrivate === true || isPrivate === "true" || isPrivate === 1 || isPrivate === "1");
-        }
       } else if (
         title != null ||
         author != null ||
@@ -363,10 +523,12 @@ function registerBookRoutes(app) {
       const fullUser = db.findUserById(req.user.id);
       const st = db.getUserBookState(fullUser, book.id);
       const { chapterIndex, charOffset, progress, lastTts } = req.body || {};
+      if (!validReadingPosition(req.body, book.chaptersCount))
+        return res.status(400).json({ error: "Неверная позиция чтения" });
       if (typeof chapterIndex === "number") st.chapterIndex = chapterIndex;
       if (typeof charOffset === "number") st.charOffset = charOffset;
       if (typeof progress === "number") st.progress = Math.min(100, Math.max(0, progress));
-      if (lastTts != null) st.lastTts = lastTts;
+      if (Object.prototype.hasOwnProperty.call(req.body || {}, "lastTts")) st.lastTts = lastTts;
       if (st.progress >= 100) st.status = "finished";
       else if (st.progress > 0 && st.status !== "finished") st.status = "reading";
       else if (!st.status) st.status = "queue";
@@ -377,27 +539,6 @@ function registerBookRoutes(app) {
     }
   });
 
-
-  app.post("/api/books/bulk-delete", requireAuth, async (req, res) => {
-    try {
-      const ids = (req.body && req.body.ids) || [];
-      if (!Array.isArray(ids) || !ids.length) {
-        return res.status(400).json({ error: "Нужен массив ids" });
-      }
-      let removed = 0;
-      for (const id of ids) {
-        const book = db.getBookById(id);
-        if (!book) continue;
-        if (!canEditBook(book, req.user)) continue;
-        removeBookFiles(book);
-        db.deleteBook(id);
-        removed++;
-      }
-      res.json({ removed });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  });
 
   app.delete("/api/books/:id", requireAuth, async (req, res) => {
     try {

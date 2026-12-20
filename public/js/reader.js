@@ -1,1153 +1,876 @@
-let pageCache = new Map();
-let headerHidden = false;
-let lastScrollTop = 0;
-let headerScrollBound = false;
-let pageMetrics = {
-  mode: "pages",
-  pageIndex: 0,
-  pageCount: 1,
-  pages: [],
-  chapterIndex: 0,
+let pageMetrics = { mode: "pages" };
+const readerState = {
+  chapter: 0, offset: 0, page: 0, pages: 1, columns: 1,
+  stride: 0, phase: 0, mainColumns: 1, previewChapter: null, previewComplete: false,
+  history: [], flow: null, segments: [], segmentCache: new Map(), titleCache: new Map(), timer: null, saveChain: Promise.resolve()
 };
-let pageCursor = { ch: 0, u: 0 };
-let pageNextCursor = null;
-let pageHistory = [];
-let readingAnchor = { ch: 0, u: 0 };
-let readingCursor = { ch: 0, u: 0 };
-let bookPageList = [];
-let pageLayoutKey = "";
-let pageIndex = 0;
-let chapterUnitsCache = new Map();
-let pageWheelLock = 0;
-let pageTouch = null;
-let progressTimer = null;
-let scrollTimer = null;
 
-function setHeaderHidden(hidden) {
-  const hdr = $(".reader-header");
-  if (!hdr) return;
-  headerHidden = !!hidden;
-  hdr.classList.toggle("header-hidden", headerHidden);
-}
-
-function bindReaderHeaderAutoHide() {
-  const content = $("#readerContent");
-  if (!content || headerScrollBound) return;
-  headerScrollBound = true;
-  lastScrollTop = content.scrollTop || 0;
-  content.addEventListener(
-    "scroll",
-    () => {
-      if (content.classList.contains("tts-scroll-lock")) return;
-      const st = content.scrollTop;
-      const dy = st - lastScrollTop;
-      if (st < 40) {
-        setHeaderHidden(false);
-      } else if (dy > 8) {
-        setHeaderHidden(true);
-      } else if (dy < -8) {
-        setHeaderHidden(false);
-      }
-      lastScrollTop = st;
-    },
-    { passive: true }
-  );
-  content.addEventListener(
-    "click",
-    () => {
-      if (headerHidden) setHeaderHidden(false);
-    },
-    true
-  );
-}
-
-function getLayoutMode() {
-  return "pages";
-}
-
-function isTtsActivelyPlaying() {
-  return typeof ttsStopped !== "undefined" && !ttsStopped && typeof isSpeaking !== "undefined" && isSpeaking && ttsAudio && !ttsAudio.paused;
+function readerMode() {
+  return ReaderText.layoutMode(settings.layoutMode || "spread",
+    window.innerWidth, settings.fontSize || 18);
 }
 
 function canTurnPages() {
   return !isTtsActivelyPlaying();
 }
 
-function getPagePadding() {
-  return { x: 40, y: 28, bottom: 28, gap: 28 };
+function isTtsActivelyPlaying() {
+  return typeof ttsStopped !== "undefined" && !ttsStopped && isSpeaking && ttsAudio && !ttsAudio.paused;
 }
 
-function useSpread() {
-  return window.innerWidth >= 900;
+function readerChapterText(ch) {
+  return currentBook?.chapters?.[ch]?.text || "";
 }
 
-function cursorBefore(a, b) {
-  const ac = a?.ch || 0;
-  const bc = b?.ch || 0;
-  if (ac !== bc) return ac < bc;
-  return (a?.u || 0) < (b?.u || 0);
-}
-
-function getLayoutDims() {
-  const wrap = document.querySelector(".reader-view-wrap");
-  if (!wrap) return null;
-  const pad = getPagePadding();
-  const wrapW = wrap.clientWidth;
-  const wrapH = wrap.clientHeight;
-  if (wrapW < 60 || wrapH < 60) return null;
-  const spread = useSpread();
-  const pageW = spread
-    ? Math.floor((wrapW - pad.x * 2 - pad.gap) / 2)
-    : wrapW - pad.x * 2;
-  const pageH = wrapH - pad.y - pad.bottom;
-  return { pad, wrapW, wrapH, spread, pageW, pageH };
-}
-
-function layoutKeyFromDims(d) {
-  if (!d) return "";
-  return [
-    d.pageW,
-    d.pageH,
-    d.spread ? 1 : 0,
-    settings?.fontSize || 18,
-    settings?.lineHeight || 1.65,
-  ].join("x");
-}
-
-function clearBookPages() {
-  bookPageList = [];
-  pageIndex = 0;
-  pageNextCursor = null;
-  pageHistory = [];
-}
-
-function appendNextPage(dims) {
-  if (!dims || !currentBook) return false;
-  let start;
-  if (!bookPageList.length) {
-    start = { ch: 0, u: 0 };
-  } else {
-    const last = bookPageList[bookPageList.length - 1];
-    if (!last.next) return false;
-    start = { ch: last.next.ch, u: last.next.u };
-  }
-  const packed = packPageFromCursor(start, dims.pageW, dims.pageH);
-  bookPageList.push({
-    ch: start.ch,
-    u: start.u,
-    html: packed.html || "",
-    chapterIndex: packed.chapterIndex || start.ch,
-    next: packed.next || null,
-  });
-  return true;
-}
-
-function pageContainsUnit(page, ch, u) {
-  if (!page) return false;
-  const pos = { ch: ch || 0, u: u || 0 };
-  const start = { ch: page.ch || 0, u: page.u || 0 };
-  if (cursorBefore(pos, start)) return false;
-  if (!page.next) return true;
-  return cursorBefore(pos, page.next);
-}
-
-function ensureLayoutPages(dims) {
-  dims = dims || getLayoutDims();
-  if (!dims) return null;
-  const key = layoutKeyFromDims(dims);
-  if (key !== pageLayoutKey) {
-    clearBookPages();
-    pageLayoutKey = key;
-  }
-  return dims;
-}
-
-function seekToUnit(ch, u, dims) {
-  dims = ensureLayoutPages(dims);
-  if (!dims || !currentBook) return;
-  ch = Math.max(0, ch || 0);
-  u = Math.max(0, u || 0);
-
-  for (let i = 0; i < bookPageList.length; i++) {
-    if (pageContainsUnit(bookPageList[i], ch, u)) {
-      pageIndex = i;
-      return;
-    }
-  }
-
-  if (bookPageList.length) {
-    const first = bookPageList[0];
-    if (cursorBefore({ ch, u }, { ch: first.ch, u: first.u })) {
-      clearBookPages();
-    }
-  }
-
-  let guard = 0;
-  while (guard++ < 100000) {
-    if (!bookPageList.length) {
-      if (!appendNextPage(dims)) break;
-    }
-    const idx = bookPageList.length - 1;
-    const last = bookPageList[idx];
-    if (pageContainsUnit(last, ch, u)) {
-      pageIndex = idx;
-      return;
-    }
-    if (cursorBefore({ ch, u }, { ch: last.ch, u: last.u })) {
-      for (let i = 0; i < bookPageList.length; i++) {
-        if (pageContainsUnit(bookPageList[i], ch, u)) {
-          pageIndex = i;
-          return;
-        }
-      }
-      pageIndex = 0;
-      return;
-    }
-    if (!last.next) {
-      pageIndex = idx;
-      return;
-    }
-    if (!appendNextPage(dims)) {
-      pageIndex = bookPageList.length - 1;
-      return;
-    }
-  }
-  pageIndex = Math.max(0, bookPageList.length - 1);
-}
-
-function findPageIndexForSentence(ch, si) {
-  const u = typeof findUnitIndexForSentence === "function"
-    ? findUnitIndexForSentence(ch, si)
-    : 0;
-  const dims = ensureLayoutPages();
-  if (!dims) return 0;
-  seekToUnit(ch, u, dims);
-  return pageIndex;
-}
-
-function markReadingAnchor(ch, u) {
-  readingAnchor = {
-    ch: Number.isFinite(ch) ? ch : 0,
-    u: Number.isFinite(u) ? u : 0,
-  };
-  readingCursor = { ch: readingAnchor.ch, u: readingAnchor.u };
-}
-
-function resetPageCursors(ch, u) {
-  pageCursor = { ch: ch || 0, u: u || 0 };
-  pageNextCursor = null;
-  pageHistory = [];
-  pageMetrics.pageIndex = 0;
-  clearBookPages();
-  pageLayoutKey = "";
-}
-
-function markReadingCursor(ch, u) {
-  markReadingAnchor(ch, u);
-}
-
-function restoreReadingView() {
-  const ch = readingAnchor.ch || 0;
-  const u = readingAnchor.u || 0;
-  seekToUnit(ch, u);
-  showPageAtIndex(pageIndex, false);
-}
-
-function showPageAtIndex(index, updateReading) {
-  const dims = ensureLayoutPages();
-  if (!dims || !currentBook) return;
-  if (!bookPageList.length) {
-    appendNextPage(dims);
-  }
-  if (!bookPageList.length) {
-    pageMetrics.pages = ["<p></p>"];
-    pageMetrics.pageIndex = 0;
-    pageMetrics.pageCount = 1;
-    renderCurrentScreen();
-    return;
-  }
-
-  const step = dims.spread ? 2 : 1;
-  index = Math.max(0, index || 0);
-
-  while (bookPageList.length <= index + (dims.spread ? 1 : 0)) {
-    const last = bookPageList[bookPageList.length - 1];
-    if (!last || !last.next) break;
-    if (!appendNextPage(dims)) break;
-  }
-
-  if (index >= bookPageList.length) index = bookPageList.length - 1;
-  if (dims.spread && index > 0 && index % 2 === 1) index -= 1;
-  pageIndex = Math.max(0, index);
-
-  const left = bookPageList[pageIndex];
-  let rightHtml = "";
-  if (dims.spread) {
-    if (pageIndex + 1 >= bookPageList.length && left.next) {
-      appendNextPage(dims);
-    }
-    if (bookPageList[pageIndex + 1]) {
-      rightHtml = bookPageList[pageIndex + 1].html;
-    }
-  }
-
-  pageMetrics.pages = dims.spread && rightHtml ? [left.html, rightHtml] : [left.html];
-  pageMetrics.pageIndex = pageIndex;
-  pageMetrics.pageCount = Math.max(1, estimateBookPages(currentBook));
-  pageMetrics.chapterIndex = left.chapterIndex;
-  pageMetrics.mode = "pages";
-  currentChapterIndex = left.chapterIndex;
-  pageCursor = { ch: left.ch, u: left.u };
-  pageNextCursor = dims.spread && bookPageList[pageIndex + 1]
-    ? bookPageList[pageIndex + 1].next
-    : left.next;
-
-  if (updateReading) {
-    markReadingAnchor(left.ch, left.u);
-  }
-
-  renderCurrentScreen();
-}
-
-function applyLayoutMode() {
-  const content = $("#readerContent");
-  const view = $("#readerView");
-  const wrap = document.querySelector(".reader-view-wrap");
-  if (!content) return;
-
-  const spread = useSpread();
-  content.classList.remove("layout-scroll", "layout-page", "layout-spread", "layout-pages");
-  content.classList.add(spread ? "layout-spread" : "layout-pages");
-  view?.classList.toggle("paged", true);
-  wrap?.classList.toggle("paged", true);
-  pageMetrics.mode = "pages";
-  content.style.cssText = "";
-
-  pageLayoutKey = "";
-  const anchor = readingAnchor || pageCursor || { ch: 0, u: 0 };
-  seekToUnit(anchor.ch || 0, anchor.u || 0);
-  showPageAtIndex(pageIndex, false);
-  bindPagedNavigation();
-}
-
-function normHeading(s) {
-  return String(s || "")
-    .replace(/\s+/g, " ")
-    .replace(/[«»"„“”]/g, "")
-    .trim()
-    .toLowerCase();
-}
-
-function chapterUnits(chIndex) {
-  if (chapterUnitsCache.has(chIndex)) return chapterUnitsCache.get(chIndex);
-  const ch = currentBook?.chapters?.[chIndex];
-  if (!ch) return [];
-  const titleNorm = normHeading(ch.title);
-  const units = [];
-  if (ch.title && String(ch.title).trim()) {
-    units.push({
-      type: "title",
-      ch: chIndex,
-      html: `<div class="chapter-title" data-ch="${chIndex}">${escapeHtml(ch.title)}</div>`,
-    });
-  }
-  let si = 0;
-  const paragraphs = (ch.text || "").split(/\n{2,}/);
-  paragraphs.forEach((p) => {
-    p = p.trim();
-    if (!p) return;
-    if (titleNorm && normHeading(p) === titleNorm) return;
-    const sentences = splitSentences(p);
-    let added = 0;
-    sentences.forEach((s) => {
-      if (titleNorm && normHeading(s) === titleNorm) return;
-      units.push({
-        type: "sentence",
-        ch: chIndex,
-        si,
-        text: s,
-        html: `<span class="sentence" data-ch="${chIndex}" data-si="${si}">${escapeHtml(s)}</span>`,
-      });
-      si++;
-      added++;
-    });
-    if (added) units.push({ type: "para-break", ch: chIndex });
-  });
-  chapterUnitsCache.set(chIndex, units);
-  return units;
-}
-
-function collectUnitsFrom(ch, u, limit) {
-  const out = [];
-  const nCh = currentBook?.chapters?.length || 0;
-  let c = Math.max(0, ch || 0);
-  let i = Math.max(0, u || 0);
-  while (out.length < limit && c < nCh) {
-    const units = chapterUnits(c);
-    if (!units.length) {
-      c++;
-      i = 0;
-      continue;
-    }
-    if (i >= units.length) {
-      c++;
-      i = 0;
-      continue;
-    }
-    while (i < units.length && out.length < limit) {
-      out.push({ unit: units[i], ch: c, u: i });
-      i++;
-    }
-    if (i >= units.length) {
-      c++;
-      i = 0;
-    }
-  }
-  return out;
-}
-
-function advanceCursor(ch, u) {
-  const nCh = currentBook?.chapters?.length || 0;
-  let c = ch;
-  let i = u + 1;
-  while (c < nCh) {
-    const units = chapterUnits(c);
-    if (i < units.length) return { ch: c, u: i };
-    c++;
-    i = 0;
-  }
-  return null;
-}
-
-function collectUnitsBefore(ch, u, limit) {
-  const out = [];
-  let c = Math.max(0, ch || 0);
-  let i = (u || 0) - 1;
-  while (out.length < limit && c >= 0) {
-    const units = chapterUnits(c);
-    if (!units.length) {
-      c--;
-      if (c >= 0) {
-        const prev = chapterUnits(c);
-        i = prev.length - 1;
-      }
-      continue;
-    }
-    if (i < 0) {
-      c--;
-      if (c >= 0) {
-        const prev = chapterUnits(c);
-        i = prev.length - 1;
-      }
-      continue;
-    }
-    while (i >= 0 && out.length < limit) {
-      out.push({ unit: units[i], ch: c, u: i });
-      i--;
-    }
-    if (i < 0) {
-      c--;
-      if (c >= 0) {
-        const prev = chapterUnits(c);
-        i = prev.length - 1;
+function readerChapterSegments(ch) {
+  if (!readerState.segmentCache.has(ch)) {
+    readerState.segmentCache.set(ch, ReaderText.segments(readerChapterText(ch)).map(s => ({ ...s, ch })));
+    if (readerState.segmentCache.size > 8) {
+      for (const key of readerState.segmentCache.keys()) {
+        if (key !== readerState.chapter && key !== ch) { readerState.segmentCache.delete(key); break; }
       }
     }
   }
-  out.reverse();
-  return out;
+  return readerState.segmentCache.get(ch);
 }
 
-function findPrevPageCursor(cursor, pageW, pageH) {
-  if (!cursor) return null;
-  if ((cursor.ch || 0) === 0 && (cursor.u || 0) === 0) return null;
-  const before = collectUnitsBefore(cursor.ch, cursor.u, 800);
-  if (!before.length) return null;
-
-  if (pageW < 80 || pageH < 80) {
-    return { ch: before[0].ch, u: before[0].u };
+function collectSentencesFromChapter(ch) {
+  if (readerIsTitleOnly(ch)) return [];
+  const segments = readerChapterSegments(ch);
+  const text = readerChapterText(ch);
+  const title = currentBook?.chapters?.[ch]?.title;
+  const spoken = ReaderText.speechSegments(segments, text, title);
+  if (ReaderText.isNumberedHeading(title) && text.split(/\r?\n/, 1)[0].trim() !== title.trim()) {
+    spoken.unshift({ ch, si: segments.length, start: 0, end: 1, text: title, heading: true });
   }
-
-  const measure = document.createElement("div");
-  measure.className = "page-measure page-panel";
-  measure.style.cssText = [
-    "position:absolute",
-    "left:-99999px",
-    "top:0",
-    "visibility:hidden",
-    "pointer-events:none",
-    `width:${Math.floor(pageW)}px`,
-    `height:${Math.floor(pageH)}px`,
-    "overflow:hidden",
-    "box-sizing:border-box",
-    "margin:0",
-    "padding:0",
-    `font-size:${settings.fontSize || 18}px`,
-    `line-height:${settings.lineHeight || 1.65}`,
-    'font-family:var(--font-read, Georgia, "Times New Roman", serif)',
-  ].join(";");
-  document.body.appendChild(measure);
-
-  const units = before.map((b) => b.unit);
-  const n = units.length;
-  const fits = (from) => {
-    measure.innerHTML = unitsToHtml(units.slice(from));
-    void measure.offsetHeight;
-    return measure.scrollHeight <= measure.clientHeight + 1;
-  };
-
-  if (!fits(n - 1)) {
-    measure.remove();
-    const last = before[n - 1];
-    return { ch: last.ch, u: last.u };
-  }
-
-  let lo = 0;
-  let hi = n - 1;
-  let best = n - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (fits(mid)) {
-      best = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-
-  measure.remove();
-  const start = before[best];
-  return { ch: start.ch, u: start.u };
+  return spoken;
 }
 
-function unitsToHtml(list) {
-  let html = "";
-  let openP = false;
-  for (const u of list) {
-    if (u.type === "title") {
-      if (openP) {
-        html += "</p>";
-        openP = false;
-      }
-      html += u.html;
-    } else if (u.type === "para-break") {
-      if (openP) {
-        html += "</p>";
-        openP = false;
-      }
-    } else if (u.type === "sentence") {
-      if (!openP) {
-        html += "<p>";
-        openP = true;
-      } else html += " ";
-      html += u.html;
-    }
-  }
-  if (openP) html += "</p>";
-  return html;
+function readerIsTitleOnly(ch) {
+  if (!ReaderLoader.loaded(currentBook, ch)) return !!currentBook?.chapters?.[ch]?.titleOnly;
+  const prefix = readerTitlePrefix(ch);
+  return prefix.count > 0 && !readerChapterText(ch).slice(prefix.end).trim();
 }
 
-function packPageFromCursor(cursor, pageW, pageH) {
-  const batch = collectUnitsFrom(cursor.ch, cursor.u, 600);
-  if (!batch.length) {
-    return { html: "<p></p>", next: null, chapterIndex: cursor.ch || 0 };
+function readerTitlePrefix(ch) {
+  if (!readerState.titleCache.has(ch)) {
+    readerState.titleCache.set(ch, ReaderText.titlePrefix(
+      readerChapterText(ch), currentBook?.chapters?.[ch]?.title));
   }
-  if (pageW < 80 || pageH < 80) {
-    const units = batch.map((b) => b.unit);
-    const last = batch[batch.length - 1];
-    return {
-      html: unitsToHtml(units),
-      next: advanceCursor(last.ch, last.u),
-      chapterIndex: batch[0].ch,
-    };
-  }
-
-  const measure = document.createElement("div");
-  measure.className = "page-measure page-panel";
-  measure.style.cssText = [
-    "position:absolute",
-    "left:-99999px",
-    "top:0",
-    "visibility:hidden",
-    "pointer-events:none",
-    `width:${Math.floor(pageW)}px`,
-    `height:${Math.floor(pageH)}px`,
-    "overflow:hidden",
-    "box-sizing:border-box",
-    "margin:0",
-    "padding:0",
-    `font-size:${settings.fontSize || 18}px`,
-    `line-height:${settings.lineHeight || 1.65}`,
-    'font-family:var(--font-read, Georgia, "Times New Roman", serif)',
-  ].join(";");
-  document.body.appendChild(measure);
-
-  const units = batch.map((b) => b.unit);
-  const fits = (to) => {
-    measure.innerHTML = unitsToHtml(units.slice(0, to));
-    void measure.offsetHeight;
-    return measure.scrollHeight <= measure.clientHeight + 1;
-  };
-
-  let best = 1;
-  if (!fits(1)) {
-    measure.remove();
-    const last = batch[0];
-    return {
-      html: unitsToHtml(units.slice(0, 1)),
-      next: advanceCursor(last.ch, last.u),
-      chapterIndex: last.ch,
-    };
-  }
-
-  let lo = 1;
-  let hi = units.length;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (fits(mid)) {
-      best = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-
-  measure.remove();
-  const last = batch[best - 1];
-  return {
-    html: unitsToHtml(units.slice(0, best)),
-    next: advanceCursor(last.ch, last.u),
-    chapterIndex: batch[0].ch,
-  };
+  return readerState.titleCache.get(ch);
 }
 
-function buildChapterPages(keepPage) {
-  if (!currentBook) return;
-  const dims = ensureLayoutPages();
-  if (!dims) return;
-  if (!keepPage) {
-    clearBookPages();
-    pageLayoutKey = layoutKeyFromDims(dims);
-    seekToUnit(currentChapterIndex || 0, 0, dims);
-    showPageAtIndex(pageIndex, true);
-    return;
-  }
-  const anchor = readingAnchor || pageCursor || { ch: currentChapterIndex || 0, u: 0 };
-  seekToUnit(anchor.ch || 0, anchor.u || 0, dims);
-  showPageAtIndex(pageIndex, false);
+function collectFromPick(ch, si) {
+  return collectSentencesFromChapter(ch).filter(s => s.si >= si);
 }
 
-function renderCurrentScreen() {
-  const content = $("#readerContent");
-  if (!content) return;
-
-  const pad = getPagePadding();
-  const dims = getLayoutDims();
-  const spread = !!(dims && dims.spread && pageMetrics.pages.length > 1);
-  const left = pageMetrics.pages[0] || "";
-  const right = pageMetrics.pages[1] || "";
-
-  if (spread) {
-    content.innerHTML = `
-      <div class="spread-row" style="gap:${pad.gap}px;padding:${pad.y}px ${pad.x}px ${pad.bottom}px;">
-        <div class="page-panel">${left}</div>
-        <div class="page-panel">${right}</div>
-      </div>`;
-  } else {
-    content.innerHTML = `
-      <div class="page-panel single" style="padding:${pad.y}px ${pad.x}px ${pad.bottom}px;">
-        ${left}
-      </div>`;
-  }
-
-  bindSentenceEvents();
-  updatePageIndicator();
-  saveProgressDebounced();
-}
-
-function turnPage(dir) {
-  if (!canTurnPages()) return;
-  if (!currentBook) return;
-  const dims = ensureLayoutPages();
-  if (!dims) return;
-  if (!bookPageList.length) {
-    seekToUnit(readingAnchor.ch || 0, readingAnchor.u || 0, dims);
-    if (!bookPageList.length) appendNextPage(dims);
-  }
-  if (!bookPageList.length) return;
-  const step = dims.spread ? 2 : 1;
-
-  if (dir > 0) {
-    const target = pageIndex + step;
-    while (bookPageList.length <= target) {
-      const last = bookPageList[bookPageList.length - 1];
-      if (!last || !last.next) break;
-      if (!appendNextPage(dims)) break;
-    }
-    if (target >= bookPageList.length) return;
-    showPageAtIndex(target, true);
-    return;
-  }
-
-  if (dir < 0) {
-    if (pageIndex <= 0) return;
-    showPageAtIndex(Math.max(0, pageIndex - step), true);
-  }
-}
-
-function goToPage(index) {
-  if (!currentBook) return;
-  index = Math.max(0, index || 0);
-  const dims = ensureLayoutPages();
-  if (!dims) return;
-  clearBookPages();
-  pageLayoutKey = layoutKeyFromDims(dims);
-  while (bookPageList.length <= index) {
-    const last = bookPageList[bookPageList.length - 1];
-    if (bookPageList.length && (!last || !last.next)) break;
-    if (!appendNextPage(dims)) break;
-    if (bookPageList.length > index + 5) break;
-  }
-  showPageAtIndex(Math.min(index, Math.max(0, bookPageList.length - 1)), true);
-}
-
-function estimateCharsPerPage() {
-  return 1800;
-}
-
-function estimateBookPages(book) {
-  if (!book) return 1;
-  if (book.pageCount && book.pageCount > 0) return book.pageCount;
-  const chapters = book.chapters || [];
-  let len = 0;
-  for (const ch of chapters) len += (ch.text || "").length;
-  if (!len && book.chaptersCount) return Math.max(1, book.chaptersCount * 5);
-  return Math.max(1, Math.ceil(len / estimateCharsPerPage()));
-}
-
-function estimateGlobalPage() {
-  if (!currentBook) return 1;
-  const cpp = estimateCharsPerPage();
-  let charsBefore = 0;
-  const chapters = currentBook.chapters || [];
-  for (let i = 0; i < (currentChapterIndex || 0); i++) {
-    charsBefore += (chapters[i]?.text || "").length;
-  }
-  
-  return Math.max(1, Math.floor(charsBefore / cpp) + (pageMetrics.pageIndex || 0) + 1);
-}
-
-function updatePageIndicator() {
-  const el = $("#pageIndicator");
-  if (el) {
-    const mode = settings.pageIndicatorMode || "total";
-    if (mode === "chapter") {
-      const ch = (currentChapterIndex || 0) + 1;
-      const chTotal = currentBook?.chapters?.length || 1;
-      el.textContent = `гл. ${ch}/${chTotal}`;
-    } else {
-      const total = Math.max(
-        estimateBookPages(currentBook),
-        bookPageList.length || 1,
-        (pageMetrics.pageIndex || 0) + 1
-      );
-      const cur = Math.min(total, (pageMetrics.pageIndex || 0) + 1);
-      el.textContent = `${cur} / ${total}`;
-    }
-  }
-  const chEl = $("#readerBarChapter");
-  if (chEl) {
-    const title =
-      currentBook?.chapters?.[currentChapterIndex || 0]?.title ||
-      currentBook?.title ||
-      "";
-    chEl.textContent = title;
-    chEl.title = title;
-  }
-  updateReaderBarTts();
-}
-
-function bindPagedNavigation() {
-  const wrap = document.querySelector(".reader-view-wrap");
-  if (!wrap || wrap.dataset.pagedBound === "1") return;
-  wrap.dataset.pagedBound = "1";
-
-  wrap.addEventListener(
-    "wheel",
-    (e) => {
-            e.preventDefault();
-      if (!canTurnPages()) return;
-      const now = Date.now();
-      if (now - pageWheelLock < 280) return;
-      const dominant =
-        Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (Math.abs(dominant) < 6) return;
-      pageWheelLock = now;
-      turnPage(dominant > 0 ? 1 : -1);
-    },
-    { passive: false }
-  );
-
-  wrap.addEventListener(
-    "touchstart",
-    (e) => {
-            const t = e.changedTouches[0];
-      pageTouch = { x: t.clientX, y: t.clientY };
-    },
-    { passive: true }
-  );
-
-  wrap.addEventListener(
-    "touchmove",
-    (e) => {
-            e.preventDefault();
-    },
-    { passive: false }
-  );
-
-  wrap.addEventListener(
-    "touchend",
-    (e) => {
-            if (!pageTouch) return;
-      if (!canTurnPages()) {
-        pageTouch = null;
-        return;
-      }
-      const t = e.changedTouches[0];
-      const dx = t.clientX - pageTouch.x;
-      const dy = t.clientY - pageTouch.y;
-      pageTouch = null;
-      if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy)) return;
-      turnPage(dx < 0 ? 1 : -1);
-    },
-    { passive: true }
-  );
-}
-
-async function openBook(id) {
-  try {
-    stopTts(false);
-    currentBook = await api("/api/books/" + id);
-    chapterUnitsCache.clear();
-    pageCache.clear();
-
-    const ch = Math.max(
-      0,
-      Math.min(
-        (currentBook.chapters?.length || 1) - 1,
-        currentBook.chapterIndex || 0
-      )
-    );
-    currentChapterIndex = ch;
-    const units = chapterUnits(ch);
-    let u = Number(currentBook.charOffset) || 0;
-    if (u < 0) u = 0;
-    if (units.length && u >= units.length) u = Math.max(0, units.length - 1);
-    resetPageCursors(ch, u);
-    markReadingAnchor(ch, u);
-
-    $("#libraryView").classList.add("hidden");
-    $("#bookDetailView").classList.add("hidden");
-    $("#readerView").classList.remove("hidden");
-
-    $("#readerTitle").textContent = currentBook.title;
-    $("#readerAuthor").textContent = currentBook.author;
-
-    bindReaderHeaderAutoHide();
-    setHeaderHidden(false);
-    applyLayoutMode();
-    updatePageIndicator();
-  } catch (err) {
-    alert(err.message);
-  }
-}
-
-function splitSentences(text) {
-  let raw = String(text || "").replace(/\s+/g, " ").trim();
-  if (!raw) return [];
-
-  const protected = [];
-  raw = raw.replace(
-    /(?<![А-Яа-яЁёA-Za-z0-9])(?:т\.\s*[едпкн]\.|и\s+т\.\s*[дп]\.|н\.\s*э\.|до\s+н\.\s*э\.|проф\.|д-р|им\.|руб\.|коп\.|млн\.|млрд\.|тыс\.|стр\.|рис\.|см\.|ул\.|пр\.|пер\.|гг\.|вв\.|др\.)(?![А-Яа-яЁёA-Za-z0-9])|\d+[.,]\d+|(?<![А-Яа-яЁёA-Za-z0-9])(?:[A-Za-zА-Яа-яЁё]\.){1,4}(?=[\s,;:»"']|$)/gi,
-    (m) => {
-      const key = "\uE000" + protected.length + "\uE001";
-      protected.push(m);
-      return key;
-    }
-  );
-
-  const re = /[^.!?…]+(?:[.!?…]+(?:["»”']*)?)?|[^.!?…]+/g;
-  let parts = raw.match(re) || [raw];
-  parts = parts
-    .map((s) => {
-      let t = s.trim();
-      for (let i = 0; i < protected.length; i++) {
-        t = t.split("\uE000" + i + "\uE001").join(protected[i]);
-      }
-      return t.trim();
-    })
-    .filter((s) => s.length > 0);
-
-  const merged = [];
-  for (let i = 0; i < parts.length; i++) {
-    const cur = parts[i];
-    const prev = merged.length ? merged[merged.length - 1] : "";
-    const curShort = cur.length < 12;
-    const prevShort = prev.length > 0 && prev.length < 12;
-    if (merged.length && (curShort || prevShort) && !/^[—\-–]/.test(cur)) {
-      merged[merged.length - 1] = prev + " " + cur;
-      continue;
-    }
-    merged.push(cur);
-  }
-  return merged;
-}
-
-function formatChapterText(text, chapterIndex) {
-  const paragraphs = text.split(/\n{2,}/);
-  let globalSi = 0;
-  return paragraphs
-    .map((p) => {
-      p = p.trim();
-      if (!p) return "";
-      const sentences = splitSentences(p);
-      const inner = sentences
-        .map((s) => `<span class="sentence" data-ch="${chapterIndex}" data-si="${globalSi++}">${escapeHtml(s)}</span>`)
-        .join(" ");
-      return `<p>${inner}</p>`;
-    })
-    .join("");
-}
-
-function renderChapters() {
-  if (!currentBook) return;
-  buildChapterPages(false);
-}
-
-function scrollToChapter(index, smooth = true) {
-  currentChapterIndex = index;
-  resetPageCursors(index, 0);
-  markReadingAnchor(index, 0);
-  const dims = ensureLayoutPages();
-  if (dims) {
-    pageLayoutKey = layoutKeyFromDims(dims);
-    seekToUnit(index, 0, dims);
-    showPageAtIndex(pageIndex, true);
-  }
-  saveProgressDebounced();
-}
-
-function splitChapterIntoSentences(chapterText) {
-  const parts = [];
-  const paragraphs = String(chapterText || "").split(/\n{2,}/);
-  for (const p of paragraphs) {
-    const trimmed = p.trim();
-    if (!trimmed) continue;
-    const sentences = splitSentences(trimmed);
-    if (sentences.length) parts.push(...sentences);
-    else parts.push(trimmed);
-  }
-  if (!parts.length) {
-    const raw = String(chapterText || "").trim();
-    if (raw) {
-      for (let i = 0; i < raw.length; i += 400) parts.push(raw.slice(i, i + 400));
-    }
-  }
-  return parts;
-}
-
-function collectSentencesFromChapter(chapterIndex) {
-  return chapterUnits(chapterIndex)
-    .filter((u) => u.type === "sentence" && u.text)
-    .map((u) => ({
-      ch: chapterIndex,
-      si: u.si,
-      text: u.text,
-    }));
+function collectFromVisiblePage() {
+  const segments = collectSentencesFromChapter(readerState.chapter);
+  const first = segments.find(s => s.end > readerState.offset);
+  return first ? segments.filter(s => s.si >= first.si) : [];
 }
 
 function normSentenceText(s) {
   return String(s || "").replace(/\s+/g, " ").trim();
 }
 
-function collectFromPick(ch, si, clickedText) {
-  const all = collectSentencesFromChapter(ch);
-  if (!all.length) return [];
-
-  const want = normSentenceText(clickedText);
-  let start = all.findIndex((s) => s.si === si);
-
-  if (start >= 0 && want) {
-    const got = normSentenceText(all[start].text);
-    if (got !== want && !got.startsWith(want) && !want.startsWith(got)) {
-      start = -1;
+function readerMakeFlow() {
+  const viewport = $("#readerContent");
+  const text = readerChapterText(readerState.chapter);
+  const flow = document.createElement("article");
+  flow.className = "reader-flow";
+  if (readerState.chapter > 0 && readerIsTitleOnly(readerState.chapter - 1)) {
+    const section = document.createElement("div");
+    section.className = "reader-section-label";
+    section.textContent = currentBook.chapters[readerState.chapter - 1].title;
+    flow.appendChild(section);
+  }
+  const title = document.createElement("h2");
+  title.className = "reader-flow-title";
+  title.textContent = currentBook.chapters[readerState.chapter]?.title || "";
+  const paragraphs = ReaderText.paragraphs(text);
+  const prefix = readerTitlePrefix(readerState.chapter);
+  const titleInText = prefix.count > 0;
+  if (title.textContent && !titleInText) flow.appendChild(title);
+  readerState.segments = readerChapterSegments(readerState.chapter);
+  let index = 0;
+  for (const [paragraphIndex, paragraph] of paragraphs.entries()) {
+    const p = document.createElement(titleInText && paragraphIndex === 0 ? "h2" : "p");
+    if (titleInText && paragraphIndex === 0) p.className = "reader-flow-title";
+    if (paragraphIndex > 0 && paragraphIndex < prefix.count) p.className = "reader-duplicate-title";
+    while (index < readerState.segments.length) {
+      const segment = readerState.segments[index];
+      if (segment.start >= paragraph.end) break;
+      const span = document.createElement("span");
+      span.className = "reader-segment";
+      span.dataset.si = String(segment.si);
+      span.dataset.start = String(segment.start);
+      span.textContent = segment.text;
+      p.appendChild(span);
+      index++;
     }
+    flow.appendChild(p);
   }
-
-  if (start < 0 && want) {
-    start = all.findIndex((s) => normSentenceText(s.text) === want);
-  }
-  if (start < 0 && want) {
-    start = all.findIndex((s) => {
-      const t = normSentenceText(s.text);
-      return t.startsWith(want) || want.startsWith(t);
-    });
-  }
-  if (start < 0) {
-    start = all.findIndex((s) => s.si === si);
-  }
-  if (start < 0) start = 0;
-  return all.slice(start);
+  viewport.replaceChildren(flow);
+  readerState.flow = flow;
 }
 
-function bindSentenceEvents() {
-  const content = $("#readerContent");
-  if (!content) return;
+function readerNextContentChapter(ch) {
+  for (let next = ch + 1; next < (currentBook?.chapters?.length || 0); next++) {
+    if (!readerIsTitleOnly(next) && (currentBook.chapters[next].length || readerChapterText(next).trim())) return next;
+  }
+  return null;
+}
 
-  content.onmouseover = (e) => {
-    const s = e.target.closest(".sentence");
-    content.querySelectorAll(".sentence.hover").forEach((el) => {
-      if (el !== s) el.classList.remove("hover");
-    });
-    if (s && !s.classList.contains("active")) s.classList.add("hover");
-  };
+function readerAppendPreview(ch) {
+  const section = document.createElement("section");
+  section.className = "reader-preview";
+  section.dataset.chapter = String(ch);
+  const title = currentBook.chapters[ch]?.title || "";
+  const text = readerChapterText(ch);
+  const prefix = readerTitlePrefix(ch);
+  if (title && !prefix.count) {
+    const heading = document.createElement("h2");
+    heading.className = "reader-flow-title";
+    heading.textContent = title;
+    section.appendChild(heading);
+  }
+  const segments = readerChapterSegments(ch);
+  let index = 0;
+  for (const [i, paragraph] of ReaderText.paragraphs(text).entries()) {
+    const p = document.createElement(prefix.count && i === 0 ? "h2" : "p");
+    if (prefix.count && i === 0) p.className = "reader-flow-title";
+    if (i > 0 && i < prefix.count) p.className = "reader-duplicate-title";
+    while (index < segments.length && segments[index].start < paragraph.end) {
+      const segment = segments[index++];
+      const span = document.createElement("span");
+      span.className = "reader-segment";
+      span.dataset.si = String(segment.si);
+      span.dataset.start = String(segment.start);
+      span.dataset.ch = String(ch);
+      span.textContent = segment.text;
+      p.appendChild(span);
+    }
+    section.appendChild(p);
+  }
+  readerState.flow.appendChild(section);
+  return section;
+}
 
-  content.onmouseout = (e) => {
-    const s = e.target.closest(".sentence");
-    if (s) s.classList.remove("hover");
-  };
+function readerSpanAt(offset) {
+  const segments = readerState.segments;
+  let lo = 0, hi = segments.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const s = segments[mid];
+    if (offset < s.start) hi = mid - 1;
+    else if (offset >= s.end) lo = mid + 1;
+    else return readerVisibleSpan(s);
+  }
+  const s = segments[Math.min(lo, segments.length - 1)];
+  return s ? readerVisibleSpan(s) : null;
+}
 
-  content.onclick = (e) => {
-    const s = e.target.closest(".sentence");
-    if (!s) return;
-    e.stopPropagation();
-    try {
-      const sel = window.getSelection && window.getSelection();
-      if (sel && sel.removeAllRanges) sel.removeAllRanges();
-    } catch (_) {}
+function readerVisibleSpan(segment) {
+  const span = readerState.flow?.querySelector('[data-si="' + segment.si + '"]');
+  if (span?.closest(".reader-duplicate-title")) {
+    return readerState.flow.querySelector(".reader-flow-title .reader-segment");
+  }
+  return span;
+}
 
-    const ch = Number(s.dataset.ch);
-    const si = Number(s.dataset.si);
-    if (!Number.isFinite(ch) || !Number.isFinite(si)) return;
-    const clickedText = normSentenceText(s.textContent);
-    ttsPicked = { ch, si, text: clickedText };
+function readerCharRect(span, index = 0) {
+  if (!span?.firstChild) return null;
+  const length = span.firstChild.textContent.length;
+  if (!length) return null;
+  const range = document.createRange();
+  const i = Math.max(0, Math.min(index, length - 1));
+  range.setStart(span.firstChild, i);
+  range.setEnd(span.firstChild, i + 1);
+  return range.getBoundingClientRect();
+}
 
-    $$(".sentence.picked, .sentence.hover, .sentence.active").forEach((el) => {
-      el.classList.remove("picked", "hover", "active");
-    });
-    s.classList.add("active");
+function readerColumnAt(span, index = 0) {
+  const rect = readerCharRect(span, index);
+  const base = readerState.flow?.getBoundingClientRect();
+  if (!rect || !base || !readerState.stride) return 0;
+  return Math.max(0, Math.floor((rect.left - base.left + 1) / readerState.stride));
+}
 
-    startTtsFromPick();
-  };
+function readerLastColumn(container) {
+  const spans = container.querySelectorAll(".reader-segment");
+  const base = readerState.flow.getBoundingClientRect();
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const rects = [...spans[i].getClientRects()];
+    if (rects.length) return Math.max(0, Math.floor(
+      (rects[rects.length - 1].left - base.left + 1) / readerState.stride));
+  }
+  return 0;
+}
 
-  content.oncontextmenu = null;
+function readerPositionPage(offset) {
+  const span = readerSpanAt(offset);
+  if (!span) return 0;
+  const column = readerColumnAt(span, offset - Number(span.dataset.start));
+  return Math.max(0, Math.floor((column - readerState.phase) / readerState.columns));
+}
+
+function readerPageStart(page) {
+  const target = page * readerState.columns + readerState.phase;
+  const spans = readerState.flow?.querySelectorAll(".reader-segment:not([data-ch])") || [];
+  const base = readerState.flow?.getBoundingClientRect();
+  if (!base || !readerState.stride || !spans.length) return 0;
+  let left = 0, right = spans.length;
+  while (left < right) {
+    const mid = (left + right) >> 1;
+    const rects = [...spans[mid].getClientRects()];
+    const last = rects[rects.length - 1];
+    const column = last ? Math.floor((last.left - base.left + 1) / readerState.stride) : -1;
+    if (column < target) left = mid + 1;
+    else right = mid;
+  }
+  if (left < spans.length) {
+    const span = spans[left];
+    const rects = [...span.getClientRects()];
+    let lo = 0, hi = Math.max(0, span.textContent.length - 1);
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (readerColumnAt(span, mid) < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return Number(span.dataset.start) + lo;
+  }
+  return 0;
+}
+
+function readerMeasure() {
+  const viewport = $("#readerContent");
+  const flow = readerState.flow;
+  if (!flow || !viewport.clientWidth || !viewport.clientHeight) return;
+  const mode = readerMode();
+  pageMetrics.mode = mode === "scroll" ? "scroll" : "pages";
+  viewport.dataset.mode = mode;
+  readerState.columns = mode === "spread" ? 2 : 1;
+  if (mode !== "spread") readerState.phase = 0;
+  flow.querySelector(".reader-preview")?.remove();
+  readerState.previewChapter = null;
+  readerState.previewComplete = false;
+  flow.style.transform = "";
+  if (mode === "scroll") {
+    readerState.pages = 1;
+    readerState.stride = 0;
+    renderReaderHighlights();
+    return;
+  }
+  const gap = mode === "spread" ? 64 : 0;
+  const width = (viewport.clientWidth - gap * (readerState.columns - 1)) / readerState.columns;
+  flow.style.setProperty("--column-width", Math.max(1, width) + "px");
+  flow.style.setProperty("--column-gap", gap + "px");
+  flow.style.setProperty("--reader-columns", String(readerState.columns));
+  readerState.stride = width + gap;
+  const count = readerLastColumn(flow) + 1;
+  readerState.mainColumns = count;
+  readerState.phase = Math.min(readerState.phase, count - 1);
+  readerState.pages = Math.max(1, Math.ceil((count - readerState.phase) / readerState.columns));
+  if (mode === "spread" && (count - readerState.phase) % 2 === 1) {
+    const next = readerNextContentChapter(readerState.chapter);
+    if (next !== null && ReaderLoader.loaded(currentBook, next)) {
+      readerState.previewChapter = next;
+      const preview = readerAppendPreview(next);
+      readerState.previewComplete = readerLastColumn(preview) <= count;
+    }
+  }
+  renderReaderHighlights();
+}
+
+function readerShowOffset(offset) {
+  const viewport = $("#readerContent");
+  const flow = readerState.flow;
+  if (!flow) return;
+  if (readerMode() === "scroll") {
+    const span = readerSpanAt(offset);
+    if (span) {
+      const rect = readerCharRect(span, offset - Number(span.dataset.start));
+      if (rect) viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top;
+    } else viewport.scrollTop = 0;
+    readerState.page = 0;
+  } else {
+    viewport.scrollLeft = 0;
+    readerState.page = Math.min(readerState.pages - 1, readerPositionPage(offset));
+    readerTransform();
+  }
+  updatePageIndicator();
+}
+
+function readerTransform() {
+  if (readerState.flow && readerMode() !== "scroll") {
+    readerState.flow.style.transform = "translateX(" +
+      (-(readerState.page * readerState.columns + readerState.phase) * readerState.stride) + "px)";
+  }
+}
+
+let readerNavigation = 0;
+function readerLoading(visible) {
+  const status = $("#readerLoadStatus");
+  if (status) status.hidden = !visible;
+}
+async function readerGoTo(ch, offset = 0, save = true, phase = 0) {
+  if (!currentBook?.chapters?.length) return;
+  const book = currentBook;
+  const navigation = ++readerNavigation;
+  readerLoading(false);
+  ch = Math.max(0, Math.min(currentBook.chapters.length - 1, Math.trunc(ch) || 0));
+  const direction = ch < readerState.chapter ? -1 : 1;
+  while (readerIsTitleOnly(ch) && ch + direction >= 0 && ch + direction < currentBook.chapters.length) {
+    ch += direction;
+    offset = direction > 0 ? 0 : (book.chapters[ch].length ?? readerChapterText(ch).length);
+  }
+  if (!ReaderLoader.loaded(book, ch)) {
+    const timer = setTimeout(() => { if (navigation === readerNavigation && currentBook === book) readerLoading(true); }, 200);
+    try { await ReaderLoader.ensure(book, ch); }
+    catch (error) { if (navigation === readerNavigation) showToast(error.message, "error"); return false; }
+    finally { clearTimeout(timer); if (navigation === readerNavigation) readerLoading(false); }
+    if (currentBook !== book || navigation !== readerNavigation) return false;
+  }
+  ReaderLoader.focus(book, ch);
+  offset = Math.max(0, Math.min(readerChapterText(ch).length, Math.trunc(offset) || 0));
+  const changed = ch !== readerState.chapter || !readerState.flow;
+  readerState.chapter = ch;
+  if (changed) readerState.phase = phase;
+  readerState.offset = offset;
+  currentChapterIndex = ch;
+  if (changed) {
+    readerMakeFlow();
+    readerMeasure();
+  }
+  readerShowOffset(offset);
+  if (save) saveProgressDebounced();
+  readerWarmNeighbors(book, ch);
+  return true;
+}
+
+function readerWarmNeighbors(book, ch) {
+  const next = readerNextContentChapter(ch);
+  const needsPreview = next !== null && !ReaderLoader.loaded(book, next);
+  (async () => {
+    for (const i of [...new Set([next, ch - 1])]) {
+      if (currentBook !== book || readerState.chapter !== ch) return;
+      try { if (i !== null && i >= 0) await ReaderLoader.prefetch(book, i, ch); }
+      catch (_) { continue; }
+      if (currentBook !== book || readerState.chapter !== ch || !readerState.flow) return;
+      if (i === next && needsPreview && ReaderLoader.loaded(book, next) &&
+          readerMode() === "spread" && readerState.previewChapter === null) {
+        const offset = readerState.offset;
+        readerMeasure();
+        readerShowOffset(offset);
+      }
+    }
+  })();
+}
+
+function applyLayoutMode() {
+  if (!currentBook || $("#readerView")?.classList.contains("hidden")) return;
+  if (!readerState.flow) return;
+  const offset = readerState.offset;
+  readerState.phase = 0;
+  readerMeasure();
+  if (readerMode() === "spread" && offset > 0) {
+    const span = readerSpanAt(offset);
+    if (span) {
+      readerState.phase = readerColumnAt(span, offset - Number(span.dataset.start)) % 2;
+      readerMeasure();
+    }
+  }
+  readerShowOffset(offset);
+}
+
+function readerNextSpreadChapter() {
+  const preview = readerState.previewChapter;
+  if (preview === null) return { ch: readerNextContentChapter(readerState.chapter), phase: 0 };
+  if (readerState.previewComplete) return { ch: readerNextContentChapter(preview), phase: 0 };
+  return { ch: preview, phase: 1 };
+}
+
+async function turnPage(direction) {
+  if (!currentBook || !canTurnPages()) return;
+  if (readerMode() === "scroll") {
+    const viewport = $("#readerContent");
+    if (direction > 0 && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 2) {
+      if (readerState.chapter + 1 < currentBook.chapters.length) readerGoTo(readerState.chapter + 1, 0);
+    } else if (direction < 0 && viewport.scrollTop <= 2) {
+      if (readerState.chapter > 0) {
+        const ch = readerState.chapter - 1;
+        await readerGoTo(ch, currentBook.chapters[ch].length ?? readerChapterText(ch).length);
+      }
+    } else viewport.scrollBy({ top: direction * viewport.clientHeight * 0.85, behavior: "smooth" });
+    return;
+  }
+  const page = readerState.page + direction;
+  if (page < 0) {
+    const previous = readerState.history[readerState.history.length - 1];
+    if (previous?.to === readerState.chapter) {
+      readerState.history.pop();
+      readerGoTo(previous.ch, previous.offset, true, previous.phase);
+      return;
+    }
+    if (readerState.chapter > 0) {
+      const ch = readerState.chapter - 1;
+      await readerGoTo(ch, currentBook.chapters[ch].length ?? readerChapterText(ch).length);
+    }
+    return;
+  }
+  if (page >= readerState.pages) {
+    const next = readerNextSpreadChapter();
+    if (next.ch !== null) {
+      readerState.history.push({ ch: readerState.chapter, offset: readerState.offset,
+        phase: readerState.phase, to: next.ch });
+      if (readerState.history.length > 500) readerState.history.shift();
+      if (!await readerGoTo(next.ch, 0, false, next.phase)) return;
+      if (readerState.phase) {
+        readerState.offset = readerPageStart(0);
+        readerShowOffset(readerState.offset);
+      }
+      saveProgressDebounced();
+    } else {
+      readerState.offset = readerChapterText(readerState.chapter).length;
+      saveProgress();
+    }
+    return;
+  }
+  readerState.page = page;
+  readerState.offset = readerPageStart(page);
+  readerTransform();
+  updatePageIndicator();
+  saveProgressDebounced();
+}
+
+function scrollToChapter(ch) { readerGoTo(ch, 0); }
+function restoreReadingView() { clearHighlight(); }
+
+function updatePageIndicator() {
+  if (!currentBook) return;
+  const chapters = currentBook.chapters || [];
+  const visibleEnd = readerMode() === "scroll" ? readerState.offset
+    : readerState.page >= readerState.pages - 1
+      ? readerChapterText(readerState.chapter).length
+      : readerPageStart(readerState.page + 1);
+  const endChapter = readerState.page >= readerState.pages - 1 && readerState.previewComplete
+    ? readerState.previewChapter : readerState.chapter;
+  const endOffset = endChapter !== readerState.chapter ? readerChapterText(endChapter).length : visibleEnd;
+  const progress = ReaderText.progression(chapters, endChapter, endOffset) * 100;
+  const percent = progress > 0 && progress < 1 ? "<1%" : Math.floor(progress) + "%";
+  const indicator = $("#pageIndicator");
+  if (indicator) {
+    const parts = [];
+    if (settings.showChapterPages) {
+      const scroll = readerMode() === "scroll";
+      const total = scroll ? Math.max(1, Math.ceil(readerChapterText(readerState.chapter).length / 1800)) : readerState.mainColumns;
+      const page = scroll ? Math.max(1, Math.ceil(readerState.offset / 1800))
+        : Math.min(total, readerState.page * readerState.columns + readerState.phase + 1);
+      parts.push("Гл. " + page + " / " + total + " стр.");
+    }
+    if (settings.showBookPages !== false) {
+      const pages = ReaderText.bookPages(chapters, endChapter ?? readerState.chapter, endOffset);
+      parts.push("Кн. " + pages.current + " / " + pages.total + " стр.");
+    }
+    if (settings.showBookPercent) parts.push(percent);
+    indicator.textContent = parts.join(" · ");
+    indicator.hidden = !parts.length;
+    indicator.title = "Прогресс чтения";
+  }
+  const chapter = $("#readerBarChapter");
+  if (chapter) chapter.textContent = chapters[readerState.chapter]?.title || "";
+  const bar = $("#readerBottomBar");
+  if (bar) {
+    bar.style.setProperty("--reading-progress", progress.toFixed(2) + "%");
+    bar.classList.toggle("show-reading-progress", settings.showBookPages !== false || !!settings.showBookPercent);
+  }
+  const prev = $("#readerPrev");
+  const next = $("#readerNext");
+  if (prev) prev.disabled = readerMode() !== "scroll" && readerState.chapter === 0 && readerState.page === 0;
+  if (next) next.disabled = readerMode() !== "scroll" &&
+    readerState.page >= readerState.pages - 1 && readerNextSpreadChapter().ch === null;
+  if (typeof updateReaderBarTts === "function") updateReaderBarTts();
 }
 
 function saveProgressDebounced() {
-  clearTimeout(progressTimer);
-  progressTimer = setTimeout(saveProgress, 1500);
+  writeReaderCheckpoint();
+  clearTimeout(readerState.timer);
+  readerState.timer = setTimeout(saveProgress, 700);
 }
 
-async function saveProgress() {
-  if (!currentBook) return;
-  const totalCh = Math.max(1, currentBook.chapters?.length || 1);
-  const ch = Number.isFinite(readingAnchor?.ch)
-    ? readingAnchor.ch
-    : Number.isFinite(pageCursor?.ch)
-      ? pageCursor.ch
-      : currentChapterIndex || 0;
-  const u = Number.isFinite(readingAnchor?.u)
-    ? readingAnchor.u
-    : Number.isFinite(pageCursor?.u)
-      ? pageCursor.u
-      : 0;
-  const units = typeof chapterUnits === "function" ? chapterUnits(ch) : [];
-  const totalU = Math.max(1, units.length || 1);
-  const frac = Math.min(1, Math.max(0, u / totalU));
-  let progress = Math.round(((ch + frac) / totalCh) * 100);
-  if (ch >= totalCh - 1 && frac >= 0.92) progress = 100;
-  progress = Math.min(100, Math.max(0, progress));
-  const body = {
-    chapterIndex: ch,
-    charOffset: u,
-    progress,
-  };
-  if (currentBook.lastTts && currentBook.lastTts.ch != null && currentBook.lastTts.si != null) {
-    body.lastTts = {
-      ch: Number(currentBook.lastTts.ch),
-      si: Number(currentBook.lastTts.si),
-    };
-  }
+function readerCheckpointKey() {
+  return currentUser && currentBook ? "al_pending_" + currentUser.id + "_" + currentBook.id : null;
+}
+function writeReaderCheckpoint() {
+  const key = readerCheckpointKey();
+  if (!key) return null;
+  const ch = readerState.chapter, offset = readerState.offset;
+  const body = { chapterIndex: ch, charOffset: offset,
+    progress: Math.floor(ReaderText.progression(currentBook.chapters, ch, offset) * 100),
+    lastTts: currentBook.lastTts || null };
+  const value = JSON.stringify(body);
+  try { localStorage.setItem(key, value); } catch (_) {}
+  return { key, value, body };
+}
+function clearReaderCheckpoint(checkpoint) {
+  if (!checkpoint) return;
   try {
-    await api("/api/books/" + currentBook.id + "/progress", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    currentBook.chapterIndex = ch;
-    currentBook.charOffset = u;
-    currentBook.progress = progress;
+    if (localStorage.getItem(checkpoint.key) === checkpoint.value) localStorage.removeItem(checkpoint.key);
   } catch (_) {}
 }
-
-function flushProgressNow() {
-  if (!currentBook) return;
-  clearTimeout(progressTimer);
-  try {
-    saveProgress();
-  } catch (_) {}
+function saveProgress() {
+  clearTimeout(readerState.timer);
+  if (!currentBook) return Promise.resolve();
+  const id = currentBook.id;
+  const checkpoint = writeReaderCheckpoint();
+  if (!checkpoint) return Promise.resolve();
+  const body = checkpoint.body;
+  readerState.saveChain = readerState.saveChain.catch(() => {}).then(async () => {
+    try {
+      await api("/api/books/" + id + "/progress", { method: "PUT", body: JSON.stringify(body) });
+      clearReaderCheckpoint(checkpoint);
+      if (currentBook?.id === id && readerState.chapter === body.chapterIndex && readerState.offset === body.charOffset) {
+        currentBook.chapterIndex = body.chapterIndex;
+        currentBook.charOffset = body.charOffset;
+        currentBook.progress = body.progress;
+      }
+    } catch (err) {
+      if (typeof showToast === "function") showToast("Не удалось сохранить позицию", "error");
+    }
+  });
+  return readerState.saveChain;
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") flushProgressNow();
+  if (document.visibilityState === "hidden" && currentBook &&
+      !$("#readerView").classList.contains("hidden")) saveProgress();
 });
-window.addEventListener("pagehide", flushProgressNow);
+window.addEventListener("pagehide", () => {
+  if (!currentBook || $("#readerView").classList.contains("hidden")) return;
+  const checkpoint = writeReaderCheckpoint();
+  if (!checkpoint) return;
+  fetch("/api/books/" + currentBook.id + "/progress", {
+    method: "PUT", credentials: "same-origin", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: checkpoint.value
+  }).then(response => { if (response.ok) clearReaderCheckpoint(checkpoint); }).catch(() => {});
+});
 
+let readerOpenRequest = 0;
+async function openBook(id) {
+  const request = ++readerOpenRequest;
+  stopTts(false);
+  const book = await api("/api/books/" + encodeURIComponent(id) + "/manifest");
+  const initial = Math.max(0, Math.min(book.chapters.length - 1, book.chapterIndex || 0));
+  await ReaderLoader.ensure(book, initial);
+  if (request !== readerOpenRequest) return;
+  currentBook = book;
+  loadReaderAnnotations(book);
+  let resume = null;
+  try {
+    const key = readerCheckpointKey();
+    const pending = key && JSON.parse(localStorage.getItem(key) || "null");
+    if (pending && Number.isInteger(pending.chapterIndex) && pending.chapterIndex >= 0 &&
+        pending.chapterIndex < book.chapters.length && Number.isInteger(pending.charOffset) && pending.charOffset >= 0) {
+      if (pending.chapterIndex === book.chapterIndex && pending.charOffset === book.charOffset) localStorage.removeItem(key);
+      else if (confirm("На этом устройстве осталась несохранённая позиция. Продолжить с неё?")) resume = pending;
+      else localStorage.removeItem(key);
+    }
+  } catch (_) {}
+  readerState.flow = null;
+  readerState.segmentCache.clear();
+  readerState.titleCache.clear();
+  readerState.history = [];
+  readerState.phase = 0;
+  readerState.chapter = 0;
+  readerState.offset = 0;
+  $("#libraryView").classList.add("hidden");
+  $("#bookDetailView").classList.add("hidden");
+  $("#readerView").classList.remove("hidden");
+  $("#readerTitle").textContent = book.title;
+  $("#readerAuthor").textContent = book.author || "";
+  await readerGoTo(resume?.chapterIndex ?? book.chapterIndex ?? 0, resume?.charOffset ?? book.charOffset ?? 0, !!resume);
+  if (readerMode() === "spread" && readerState.offset > 0) {
+    const span = readerSpanAt(readerState.offset);
+    if (span) {
+      readerState.phase = readerColumnAt(span, readerState.offset - Number(span.dataset.start)) % 2;
+      readerMeasure();
+      readerShowOffset(readerState.offset);
+    }
+  }
+  if (document.fonts?.ready) document.fonts.ready.then(applyLayoutMode);
+}
+
+function highlightSentence(ch, si) {
+  if (si === readerChapterSegments(ch).length && ReaderText.isNumberedHeading(currentBook?.chapters?.[ch]?.title)) {
+    if (ch === readerState.previewChapter) {
+      const heading = readerState.flow?.querySelector(".reader-preview .reader-flow-title");
+      const viewport = $("#readerContent").getBoundingClientRect();
+      if (heading && [...heading.getClientRects()].some(r => r.right > viewport.left && r.left < viewport.right)) {
+        clearHighlight();
+        heading.classList.add("active");
+        return;
+      }
+    }
+    if (ch !== readerState.chapter || readerState.page > 0) {
+      readerGoTo(ch, 0).then(() => highlightSentence(ch, si)); return;
+    }
+    clearHighlight();
+    readerState.flow?.querySelector(".reader-flow-title")?.classList.add("active");
+    return;
+  }
+  const segment = readerChapterSegments(ch)[si];
+  if (!segment) return;
+  if (ch === readerState.previewChapter) {
+    const preview = readerState.flow?.querySelector('.reader-preview [data-si="' + si + '"]');
+    const viewport = $("#readerContent").getBoundingClientRect();
+    if (preview && [...preview.getClientRects()].some(r => r.right > viewport.left && r.left < viewport.right)) {
+      clearHighlight();
+      preview.classList.add("active");
+      return;
+    }
+  }
+  const visible = ch === readerState.chapter && (readerMode() === "scroll" ||
+    readerPositionPage(segment.start) === readerState.page);
+  if (!visible) readerGoTo(ch, segment.start);
+  else {
+    readerState.offset = segment.start;
+    saveProgressDebounced();
+  }
+  clearHighlight();
+  const span = readerState.flow?.querySelector('[data-si="' + si + '"]');
+  if (span) {
+    span.classList.add("active");
+    if (readerMode() === "scroll") {
+      const r = span.getBoundingClientRect(), v = $("#readerContent").getBoundingClientRect();
+      if (r.top < v.top || r.bottom > v.bottom) span.scrollIntoView({ block: "nearest" });
+    }
+  }
+}
+
+function clearHighlight() {
+  readerState.flow?.querySelectorAll(".reader-segment.active, .reader-flow-title.active").forEach(el => el.classList.remove("active"));
+}
+
+$("#readerContent")?.addEventListener("click", e => {
+  const span = e.target.closest(".reader-segment");
+  if (!span || !window.getSelection()?.isCollapsed) return;
+  if (typeof ttsPanelOpen !== "undefined" && ttsPanelOpen) {
+    ttsPicked = { ch: span.dataset.ch == null ? readerState.chapter : Number(span.dataset.ch),
+      si: Number(span.dataset.si), text: span.textContent };
+    startTtsFromPick();
+  }
+});
 
 $("#readerContent")?.addEventListener("scroll", () => {
-  clearTimeout(scrollTimer);
-  scrollTimer = setTimeout(() => {
-    if (!currentBook) return;
-    if (pageMetrics.mode === "pages") return;
-    const chapters = $$(".chapter");
-    if (!chapters.length) return;
-    let closest = 0;
-    let minDist = Infinity;
-    const scrollTop = $("#readerContent").scrollTop;
-    chapters.forEach((el, i) => {
-      const dist = Math.abs(el.offsetTop - scrollTop - 40);
-      if (dist < minDist) {
-        minDist = dist;
-        closest = i;
-      }
-    });
-    if (closest !== currentChapterIndex) {
-      currentChapterIndex = closest;
-      saveProgressDebounced();
+  if (!currentBook || readerMode() !== "scroll" || !readerState.flow) return;
+  const viewport = $("#readerContent").getBoundingClientRect();
+  const spans = readerState.flow.querySelectorAll(".reader-segment");
+  for (const span of spans) {
+    if (span.getBoundingClientRect().bottom >= viewport.top + 1) {
+      readerState.offset = Number(span.dataset.start);
+      break;
     }
-  }, 300);
-});
+  }
+  const el = $("#readerContent");
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) {
+    readerState.offset = readerChapterText(readerState.chapter).length;
+  }
+  updatePageIndicator();
+  saveProgressDebounced();
+}, { passive: true });
 
-$("#btnToc").addEventListener("click", () => {
+$("#btnToc")?.addEventListener("click", () => {
+  if (!currentBook) return;
   const list = $("#tocList");
-  list.innerHTML = currentBook.chapters
-    .map(
-      (ch, i) =>
-        `<button class="toc-item ${i === currentChapterIndex ? "active" : ""}" data-index="${i}">${escapeHtml(ch.title)}</button>`
-    )
-    .join("");
-
-  list.querySelectorAll(".toc-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      scrollToChapter(Number(btn.dataset.index));
+  list.replaceChildren();
+  currentBook.chapters.forEach((ch, index) => {
+    const button = document.createElement("button");
+    button.className = "toc-entry";
+    button.textContent = ch.title || "Глава " + (index + 1);
+    button.addEventListener("click", () => {
+      stopTts();
+      readerGoTo(index, 0);
       $("#tocOverlay").classList.add("hidden");
-      saveProgressDebounced();
     });
+    list.appendChild(button);
   });
-
   $("#tocOverlay").classList.remove("hidden");
 });
+$("#btnCloseToc")?.addEventListener("click", () => $("#tocOverlay").classList.add("hidden"));
+$("#readerPrev")?.addEventListener("click", () => turnPage(-1));
+$("#readerNext")?.addEventListener("click", () => turnPage(1));
 
-$("#btnCloseToc").addEventListener("click", () => {
-  $("#tocOverlay").classList.add("hidden");
+let readerTouch = null;
+$(".reader-view-wrap")?.addEventListener("touchstart", e => {
+  if (readerMode() !== "scroll") readerTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+}, { passive: true });
+$(".reader-view-wrap")?.addEventListener("touchend", e => {
+  if (!readerTouch) return;
+  const dx = e.changedTouches[0].clientX - readerTouch.x;
+  const dy = e.changedTouches[0].clientY - readerTouch.y;
+  readerTouch = null;
+  if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) turnPage(dx < 0 ? 1 : -1);
+}, { passive: true });
+
+function readerSelectionPosition() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) {
+    return { ch: readerState.chapter, offset: readerState.offset, label: "" };
+  }
+  const range = selection.getRangeAt(0);
+  const node = range.startContainer;
+  const span = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(".reader-segment");
+  if (!span || !readerState.flow?.contains(span)) {
+    return { ch: readerState.chapter, offset: readerState.offset, label: "" };
+  }
+  const before = document.createRange();
+  before.selectNodeContents(span);
+  before.setEnd(node, range.startOffset);
+  return {
+    ch: span.dataset.ch == null ? readerState.chapter : Number(span.dataset.ch),
+    offset: Number(span.dataset.start) + before.toString().length,
+    label: selection.toString().slice(0, 1000)
+  };
+}
+
+function readerToolButton(label, detail, action, query = "") {
+  const button = document.createElement("button");
+  button.className = "toc-entry";
+  const title = document.createElement("strong");
+  title.textContent = label;
+  const sub = document.createElement("small");
+  const index = query ? String(detail).toLocaleLowerCase().indexOf(query.toLocaleLowerCase()) : -1;
+  if (index >= 0) {
+    const match = document.createElement("mark");
+    match.textContent = detail.slice(index, index + query.length);
+    sub.append(detail.slice(0, index), match, detail.slice(index + query.length));
+  } else sub.textContent = detail;
+  button.append(title, sub);
+  button.addEventListener("click", action);
+  return button;
+}
+
+function readerCloseTools() {
+  clearTimeout(readerSearchTimer);
+  readerSearchRequest++;
+  $("#readerToolsOverlay").classList.add("hidden");
+}
+
+function readerJump(ch, offset) {
+  stopTts();
+  readerGoTo(ch, offset);
+  readerCloseTools();
+}
+
+function readerShowSearch() {
+  if (!currentBook) return;
+  $("#readerToolsTitle").textContent = "Поиск по книге";
+  $("#readerSearchBox").classList.remove("hidden");
+  $("#annotationSearch").classList.add("hidden");
+  $("#readerAddMark").classList.add("hidden");
+  $("#readerToolsList").replaceChildren(readerToolsMessage("Введите минимум два символа"));
+  $("#readerSearchInput").value = "";
+  $("#readerToolsOverlay").classList.remove("hidden");
+  $("#readerSearchInput").focus();
+}
+
+let readerSearchTimer = null;
+let readerSearchRequest = 0;
+function readerToolsMessage(text) {
+  const message = document.createElement("p");
+  message.className = "reader-tools-message";
+  message.textContent = text;
+  return message;
+}
+function readerToolsHeading(text) {
+  const heading = document.createElement("h3");
+  heading.className = "reader-tools-heading";
+  heading.textContent = text;
+  return heading;
+}
+$("#readerSearchInput")?.addEventListener("input", e => {
+  clearTimeout(readerSearchTimer);
+  const query = e.target.value.trim();
+  const request = ++readerSearchRequest;
+  const book = currentBook;
+  readerSearchTimer = setTimeout(async () => {
+    const list = $("#readerToolsList");
+    list.replaceChildren();
+    if (!book || query.length < 2 || query.length > 200) {
+      list.append(readerToolsMessage("Введите от 2 до 200 символов")); return;
+    }
+    list.append(readerToolsMessage("Поиск…"));
+    try {
+      const results = await api("/api/books/" + encodeURIComponent(book.id) + "/search?q=" + encodeURIComponent(query));
+      if (request !== readerSearchRequest || currentBook !== book) return;
+      list.replaceChildren();
+      if (results.length) list.append(readerToolsHeading("Результаты · " + results.length));
+      for (const result of results) list.appendChild(readerToolButton(
+        result.title || "Глава " + (result.ch + 1), result.snippet, () => readerJump(result.ch, result.offset), query));
+      if (!results.length) list.append(readerToolsMessage("Ничего не найдено"));
+    } catch (error) { if (request === readerSearchRequest) list.textContent = error.message; }
+  }, 200);
 });
 
+function readerShowMarks() {
+  if (!currentBook) return;
+  clearTimeout(readerSearchTimer);
+  readerSearchRequest++;
+  $("#readerToolsTitle").textContent = "Закладки и заметки";
+  $("#readerSearchBox").classList.add("hidden");
+  $("#annotationSearch").classList.remove("hidden");
+  $("#annotationSearch").value = "";
+  $("#readerAddMark").classList.remove("hidden");
+  $("#readerToolsOverlay").classList.remove("hidden");
+  readerRenderMarks();
+}
+
+function readerRenderMarks() {
+  const list = $("#readerToolsList");
+  list.replaceChildren();
+  const marks = currentBook?.bookmarks || [];
+  const query = ($("#annotationSearch").value || "").trim();
+  const filtered = query ? marks.filter(m => (m.label || "").toLocaleLowerCase().includes(query.toLocaleLowerCase())) : marks;
+  if (filtered.length) list.append(readerToolsHeading("Закладки · " + filtered.length));
+  for (const mark of filtered) {
+    const row = document.createElement("div");
+    row.className = "reader-mark-row";
+    row.appendChild(readerToolButton(mark.label || "Закладка",
+      currentBook.chapters[mark.chapterIndex]?.title || "Глава " + (mark.chapterIndex + 1),
+      () => readerJump(mark.chapterIndex, mark.charOffset)));
+    const del = document.createElement("button");
+    del.className = "btn-icon sm";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "Удалить закладку");
+    del.addEventListener("click", async () => {
+      try {
+        await api("/api/books/" + currentBook.id + "/bookmarks/" + mark.id, { method: "DELETE" });
+        currentBook.bookmarks = currentBook.bookmarks.filter(m => m.id !== mark.id);
+        readerRenderMarks();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+    row.appendChild(del);
+    list.appendChild(row);
+  }
+  appendAnnotationList(list, query);
+  if (!list.children.length) list.append(readerToolsMessage(query ? "Ничего не найдено" : "Закладок и заметок пока нет"));
+}
+
+$("#readerAddMark")?.addEventListener("click", async () => {
+  if (!currentBook) return;
+  const pos = readerSelectionPosition();
+  const label = prompt("Название или заметка", pos.label);
+  if (label === null) return;
+  try {
+    const mark = await api("/api/books/" + currentBook.id + "/bookmarks", {
+      method: "POST", body: JSON.stringify({ chapterIndex: pos.ch, charOffset: pos.offset, label })
+    });
+    if (!currentBook.bookmarks) currentBook.bookmarks = [];
+    currentBook.bookmarks.unshift(mark);
+    readerRenderMarks();
+  } catch (err) { showToast(err.message, "error"); }
+});
+$("#btnReaderSearch")?.addEventListener("click", readerShowSearch);
+$("#btnReaderMarks")?.addEventListener("click", readerShowMarks);
+$("#readerToolsClose")?.addEventListener("click", readerCloseTools);

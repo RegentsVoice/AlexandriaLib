@@ -1,6 +1,6 @@
 const path = require("path");
 const fs = require("fs");
-const { DatabaseSync } = require("node:sqlite");
+const { DatabaseSync } = require("./lib/sqlite");
 
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
@@ -44,6 +44,7 @@ function initCoreSchema(db) {
   db.exec("CREATE INDEX IF NOT EXISTS idx_books_owner ON books(owner_id);");
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);");
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);");
+  db.exec("CREATE TABLE IF NOT EXISTS file_cleanup (id TEXT PRIMARY KEY, payload TEXT NOT NULL);");
 }
 
 function initUserSchema(db) {
@@ -66,6 +67,12 @@ function initUserSchema(db) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_bm_book ON bookmarks(book_id);
+    CREATE TABLE IF NOT EXISTS annotations (
+      id TEXT PRIMARY KEY, book_id TEXT NOT NULL, chapter_index INTEGER NOT NULL,
+      start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, color TEXT NOT NULL,
+      quote TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id);
   `);
 }
 
@@ -91,8 +98,13 @@ function getCore() {
   const isNew = !fs.existsSync(p);
   coreDb = openDb(p);
   initCoreSchema(coreDb);
+  coreDb.exec(`INSERT OR IGNORE INTO meta (key, value)
+    SELECT 'user_id_high_water', CAST(MAX(n) AS TEXT) FROM (
+      SELECT COALESCE(MAX(id), 0) AS n FROM users
+      UNION ALL SELECT COALESCE(MAX(owner_id), 0) AS n FROM books
+    )`);
   if (isNew) {
-    coreDb.prepare("INSERT OR IGNORE INTO config (key, value) VALUES (?, ?)").run("localhostOnly", "1");
+    coreDb.prepare("INSERT OR IGNORE INTO config (key, value) VALUES (?, ?)").run("localhostOnly", process.env.ALEXANDRIA_DEFAULT_LOCALHOST_ONLY === "0" ? "0" : "1");
     coreDb.prepare("INSERT OR IGNORE INTO config (key, value) VALUES (?, ?)").run("registrationDisabled", "0");
   }
   return coreDb;
@@ -197,13 +209,24 @@ function findUserById(id) {
 
 function createUser({ username, passwordHash, salt, isAdmin }) {
   const db = getCore();
-  const dbName = random8();
+  let dbName;
+  do { dbName = random8(); } while (db.prepare("SELECT 1 FROM users WHERE db_name = ?").get(dbName) || fs.existsSync(userDbPath(dbName)));
   let id;
-  const max = db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM users").get();
-  id = (max && max.m ? max.m : 0) + 1;
-  db.prepare(
-    "INSERT INTO users (id, username, password_hash, salt, is_admin, created_at, db_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).run(id, username, passwordHash, salt, isAdmin ? 1 : 0, Date.now(), dbName);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const saved = Number(db.prepare("SELECT value FROM meta WHERE key = 'user_id_high_water'").get().value);
+    const max = db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM users").get().m;
+    const ownerMax = db.prepare("SELECT COALESCE(MAX(owner_id), 0) AS m FROM books").get().m;
+    id = Math.max(saved, max, ownerMax) + 1;
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'user_id_high_water'").run(String(id));
+    db.prepare(
+      "INSERT INTO users (id, username, password_hash, salt, is_admin, created_at, db_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).run(id, username, passwordHash, salt, isAdmin ? 1 : 0, Date.now(), dbName);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   getUserDb(dbName);
   return findUserById(id);
 }
@@ -223,18 +246,55 @@ function deleteUser(id) {
   const user = findUserById(id);
   if (!user) return false;
   const db = getCore();
-  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
-  db.prepare("DELETE FROM users WHERE id = ?").run(id);
-  closeUserDb(user.dbName);
-  const p = userDbPath(user.dbName);
+  const books = loadBooks().filter(book => book.ownerId === id);
+  db.exec("BEGIN IMMEDIATE");
   try {
-    if (fs.existsSync(p)) fs.unlinkSync(p);
-    const wal = p + "-wal";
-    const shm = p + "-shm";
-    if (fs.existsSync(wal)) fs.unlinkSync(wal);
-    if (fs.existsSync(shm)) fs.unlinkSync(shm);
-  } catch (_) {}
+    const queue = db.prepare("INSERT OR REPLACE INTO file_cleanup (id, payload) VALUES (?, ?)");
+    for (const book of books) queue.run("book:" + book.id, JSON.stringify({ type: "book", book }));
+    queue.run("user:" + user.dbName, JSON.stringify({ type: "user", dbName: user.dbName, userId: id }));
+    db.prepare("DELETE FROM books WHERE owner_id = ?").run(id);
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  closeUserDb(user.dbName);
+  processFileCleanup();
   return true;
+}
+
+// Keep failed removals in SQLite so they can be retried on the next startup.
+function processFileCleanup() {
+  const db = getCore();
+  const booksRoot = path.join(ROOT, "books");
+  const rows = db.prepare("SELECT id, payload FROM file_cleanup").all();
+  for (const row of rows) {
+    try {
+      const item = JSON.parse(row.payload);
+      if (item.type === "user" && /^\d{8}$/.test(item.dbName)) {
+        const base = userDbPath(item.dbName);
+        for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(base + suffix, { force: true });
+        const cache = path.join(ROOT, "python", "cache");
+        if (Number.isSafeInteger(item.userId) && item.userId > 0 && fs.existsSync(cache)) {
+          for (const name of fs.readdirSync(cache)) {
+            if (name.startsWith("u" + item.userId + "-") && /^u\d+-[a-f0-9]{64}\.wav$/.test(name))
+              fs.rmSync(path.join(cache, name), { force: true });
+          }
+        }
+      } else if (item.type === "book" && /^[a-zA-Z0-9_-]+$/.test(item.book?.id || "")) {
+        fs.rmSync(path.join(booksRoot, item.book.id), { recursive: true, force: true });
+        for (const name of [item.book.filename, item.book.coverFile, item.book.id + ".chapters.json"]) {
+          if (name && path.basename(name) === name && !/[\\/]/.test(name))
+            fs.rmSync(path.join(booksRoot, name), { force: true });
+        }
+      } else continue;
+      db.prepare("DELETE FROM file_cleanup WHERE id = ?").run(row.id);
+    } catch (error) {
+      console.error("Очистка файлов будет повторена:", row.id, error.message);
+    }
+  }
 }
 
 function loadSessions() {
@@ -376,14 +436,31 @@ function updateBook(id, fields) {
 
 function deleteBook(id) {
   const db = getCore();
+  const book = getBookById(id);
+  const owner = book?.ownerId != null ? findUserById(book.ownerId) : null;
+  if (owner) {
+    const userDb = getUserDb(owner.dbName);
+    userDb.exec("BEGIN IMMEDIATE");
+    try {
+      userDb.prepare("DELETE FROM bookmarks WHERE book_id = ?").run(id);
+      userDb.prepare("DELETE FROM annotations WHERE book_id = ?").run(id);
+      userDb.prepare("DELETE FROM book_state WHERE book_id = ?").run(id);
+      userDb.exec("COMMIT");
+    } catch (error) { userDb.exec("ROLLBACK"); throw error; }
+  }
   db.prepare("DELETE FROM books WHERE id = ?").run(id);
 }
 
-function deleteBooksByOwner(ownerId) {
-  const db = getCore();
-  const rows = db.prepare("SELECT id FROM books WHERE owner_id = ?").all(ownerId);
-  db.prepare("DELETE FROM books WHERE owner_id = ?").run(ownerId);
-  return rows.map((r) => r.id);
+function getUserBookSummaries(user) {
+  const states = new Map();
+  if (!user?.dbName) return states;
+  const db = getUserDb(user.dbName);
+  for (const row of db.prepare("SELECT book_id AS id, progress, chapter_index AS chapterIndex, char_offset AS charOffset, status, last_tts AS lastTts FROM book_state").all()) {
+    let lastTts = null;
+    try { if (row.lastTts) lastTts = JSON.parse(row.lastTts); } catch (_) {}
+    states.set(row.id, { ...row, lastTts, bookmarks: [] });
+  }
+  return states;
 }
 
 function getUserBookState(user, bookId) {
@@ -471,6 +548,26 @@ function deleteBookmark(user, bookId, bmId) {
   const db = getUserDb(user.dbName);
   db.prepare("DELETE FROM bookmarks WHERE id = ? AND book_id = ?").run(bmId, bookId);
   return true;
+}
+
+function listAnnotations(user, bookId) {
+  if (!user?.dbName) return [];
+  return getUserDb(user.dbName).prepare(`SELECT id, chapter_index AS chapterIndex,
+    start_offset AS start, end_offset AS end, color, quote, comment, created_at AS createdAt
+    FROM annotations WHERE book_id = ? ORDER BY chapter_index, start_offset`).all(bookId);
+}
+function addAnnotation(user, bookId, a) {
+  getUserDb(user.dbName).prepare(`INSERT INTO annotations
+    (id, book_id, chapter_index, start_offset, end_offset, color, quote, comment, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, bookId, a.chapterIndex, a.start, a.end,
+      a.color, a.quote, a.comment, a.createdAt);
+}
+function updateAnnotation(user, bookId, id, color, comment) {
+  return getUserDb(user.dbName).prepare("UPDATE annotations SET color = ?, comment = ? WHERE book_id = ? AND id = ?")
+    .run(color, comment, bookId, id).changes;
+}
+function deleteAnnotation(user, bookId, id) {
+  return getUserDb(user.dbName).prepare("DELETE FROM annotations WHERE book_id = ? AND id = ?").run(bookId, id).changes;
 }
 
 function migrateFromJson() {
@@ -643,6 +740,7 @@ module.exports = {
   updateUserPassword,
   setUserAdmin,
   deleteUser,
+  processFileCleanup,
   loadSessions,
   saveSession,
   deleteSession,
@@ -653,11 +751,12 @@ module.exports = {
   insertBook,
   updateBook,
   deleteBook,
-  deleteBooksByOwner,
   getUserBookState,
+  getUserBookSummaries,
   setUserBookState,
   addBookmark,
   deleteBookmark,
+  listAnnotations, addAnnotation, updateAnnotation, deleteAnnotation,
   migrateFromJson,
   listDbFiles,
   random8,

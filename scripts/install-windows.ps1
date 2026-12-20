@@ -1,162 +1,242 @@
+﻿# AlexandriaLib installer for Windows PowerShell 5.1 and PowerShell 7.
+# Run locally or with: irm https://raw.githubusercontent.com/RegentsVoice/AlexandriaLib/main/scripts/install-windows.ps1 | iex
 $ErrorActionPreference = 'Stop'
 
-$RepoUrl  = if ($env:ALEXANDRIA_REPO) { $env:ALEXANDRIA_REPO } else { 'https://github.com/RegentsVoice/AlexandriaLib.git' }
-$RepoName = 'AlexandriaLib'
-$MinNode  = 18
+$AlRepo = if ($env:ALEXANDRIA_REPO) { $env:ALEXANDRIA_REPO } else { 'https://github.com/RegentsVoice/AlexandriaLib.git' }
+$AlSteps = @('Git', 'Node.js', 'Python', 'Проект', 'Пакеты Node.js', 'Окружение Python', 'Пакеты TTS', 'Модели TTS')
+$AlStep = 0
+$AlExpectedSeconds = @(1, 2, 2, 15, 45, 15, 600, 300)
+$AlWatch = $null
+$AlPercent = 0
+$AlLog = Join-Path ([IO.Path]::GetTempPath()) ('AlexandriaLib-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID + '.log')
+$AlInteractive = [Environment]::UserInteractive
+try { $AlInteractive = $AlInteractive -and -not [Console]::IsOutputRedirected } catch { $AlInteractive = $false }
+$AlColor = $AlInteractive -and -not (Test-Path Env:NO_COLOR)
 
-Write-Host 'AlexandriaLib installer (Windows)'
-
-function Test-Cmd([string]$Name) {
-    try { Get-Command $Name -EA Stop | Out-Null; return $true } catch { return $false }
+function Write-AlText([string]$Message, [string]$Color = 'Gray', [switch]$NoNewline) {
+    if ($AlColor) { Write-Host $Message -ForegroundColor $Color -NoNewline:$NoNewline }
+    else { Write-Host $Message -NoNewline:$NoNewline }
 }
 
-function Refresh-Path {
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
-                [Environment]::GetEnvironmentVariable('Path', 'User')
+function Write-AlLog([string]$Message) {
+    Add-Content -LiteralPath $AlLog -Value $Message -Encoding UTF8
 }
-
-function Install-WingetPkg([string]$Id) {
-    if (-not (Test-Cmd 'winget')) { return $false }
+function Write-AlBar([int]$Percent, [string]$Label, [string]$Elapsed = '', [bool]$Estimated = $false) {
+    $script:AlPercent = $Percent
+    $width = 20
+    $filled = [int][Math]::Floor($width * $Percent / 100)
+    $bar = ('=' * $filled) + ('-' * ($width - $filled))
+    $number = '[' + ($AlStep + 1) + '/' + $AlSteps.Count + ']'
+    $prefix = if ($Estimated) { '~' } else { ' ' }
+    $line = $number + ' ' + $Label.PadRight(18) + ' [' + $bar + '] ' + $prefix + $Percent.ToString().PadLeft(3) + '%'
+    if ($Elapsed) { $line += '  ' + $Elapsed }
+    $color = if ($Percent -eq 100) { 'Green' } else { 'Cyan' }
+    if ($AlInteractive) {
+        Write-AlText ("`r" + $line + '  ') $color -NoNewline
+    } else {
+        Write-AlText $line $color
+    }
+}
+function Start-AlStep([string]$Detail) {
+    $script:AlWatch = [Diagnostics.Stopwatch]::StartNew()
+    Write-AlBar 0 $AlSteps[$AlStep]
+    if ($AlInteractive) { Write-Host '' -NoNewline }
+    Write-AlLog ('--- ' + $AlSteps[$AlStep] + ': ' + $Detail + ' ---')
+}
+function Complete-AlStep([string]$Detail) {
+    if ($AlWatch) { $AlWatch.Stop() }
+    if ($AlInteractive) {
+        for ($p = $AlPercent + 10; $p -lt 100; $p += 10) {
+            Write-AlBar $p $AlSteps[$AlStep]
+            Start-Sleep -Milliseconds 20
+        }
+    }
+    $elapsed = if ($AlWatch) { '{0:00}:{1:00}' -f [int][Math]::Floor($AlWatch.Elapsed.TotalSeconds / 60), [int][Math]::Floor($AlWatch.Elapsed.TotalSeconds % 60) } else { '' }
+    Write-AlBar 100 $AlSteps[$AlStep] $elapsed
+    if ($AlInteractive) { Write-Host '' }
+    Write-AlText ('  + ' + $Detail) 'DarkGray'
+    $script:AlStep++
+    Write-AlLog ('OK ' + $Detail)
+}
+function Find-AlCommand([string]$Name) {
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+function Refresh-AlPath {
+    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = $machine + ';' + $user + ';' + $env:Path
+}
+function Invoke-AlTask([string]$Exe, [string[]]$Arguments, [string]$Directory) {
+    # A separate PowerShell process keeps long native commands responsive to the UI.
+    $job = Start-Job -ScriptBlock {
+        param($exe, $nativeArgs, $dir, $logFile)
+        $ErrorActionPreference = 'Continue'
+        try {
+            if ($dir) { Set-Location -LiteralPath $dir -ErrorAction Stop }
+            & $exe @nativeArgs 2>&1 | Out-File -LiteralPath $logFile -Append -Encoding UTF8
+            $code = $LASTEXITCODE
+            if ($null -eq $code) { $code = 1 }
+            [pscustomobject]@{ ExitCode = [int]$code }
+        } catch {
+            Add-Content -LiteralPath $logFile -Value $_.Exception.Message
+            [pscustomobject]@{ ExitCode = 1 }
+        }
+    } -ArgumentList $Exe, (,$Arguments), $Directory, $AlLog
     try {
-        winget install --id $Id -e --accept-package-agreements --accept-source-agreements --silent
-        Refresh-Path
-        return $true
-    } catch {
-        return $false
-    }
-}
-
-function Ensure-Git {
-    if (Test-Cmd 'git') {
-        Write-Host ("git: " + (git --version))
-        return
-    }
-    Write-Host 'Installing git...'
-    if (-not (Install-WingetPkg 'Git.Git')) {
-        Write-Host 'ERROR: install Git for Windows: https://git-scm.com/download/win'
-        exit 1
-    }
-    Refresh-Path
-    if (-not (Test-Cmd 'git')) {
-        Write-Host 'ERROR: git installed but not on PATH. Open a NEW PowerShell and re-run.'
-        exit 1
-    }
-    Write-Host 'git installed'
-}
-
-function Ensure-Node {
-    if ((Test-Cmd 'node') -and (Test-Cmd 'npm')) {
-        $major = [int]((node -v) -replace '^v', '').Split('.')[0]
-        if ($major -ge $MinNode) {
-            Write-Host ("Node: $(node -v), npm: $(npm -v)")
-            return
+        while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') {
+            if ($AlInteractive) {
+                $seconds = $AlWatch.Elapsed.TotalSeconds
+                $expected = $AlExpectedSeconds[$AlStep]
+                $percent = [int][Math]::Floor(95 * $seconds / ($seconds + $expected / 3))
+                $elapsed = '{0:00}:{1:00}' -f [int][Math]::Floor($seconds / 60), [int][Math]::Floor($seconds % 60)
+                Write-AlBar $percent $AlSteps[$AlStep] $elapsed $true
+            }
+            Start-Sleep -Milliseconds 250
         }
-        Write-Host "Node $(node -v) is too old (< $MinNode), upgrading..."
+        $result = Receive-Job -Job $job
+        if ($job.State -ne 'Completed' -or -not $result -or $result.ExitCode -ne 0) {
+            throw ('Команда завершилась с ошибкой: ' + $Exe)
+        }
+    } finally {
+        if ($job.State -eq 'Running') { Stop-Job $job }
+        Remove-Job $job -Force
+    }
+}
+function Install-AlWinget([string]$Id) {
+    $winget = Find-AlCommand 'winget'
+    if (-not $winget) { throw ('Установите ' + $Id + ' вручную или установите Windows Package Manager (winget).') }
+    Invoke-AlTask $winget @('install', '--id', $Id, '-e', '--accept-package-agreements', '--accept-source-agreements', '--silent') ''
+    Refresh-AlPath
+}
+function Test-AlNode {
+    $node = Find-AlCommand 'node'
+    if (-not $node -or -not (Find-AlCommand 'npm.cmd')) { return $false }
+    try {
+        & $node --no-warnings -e "const [a,b]=process.versions.node.split('.').map(Number); if(a<22||(a===22&&b<13)) process.exit(1); require('node:sqlite')" 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+function Find-AlPython {
+    $candidates = @()
+    foreach ($version in @('312', '311', '310', '39')) {
+        foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles)) {
+            if ($base) {
+                $candidates += (Join-Path $base ('Programs\Python\Python' + $version + '\python.exe'))
+                $candidates += (Join-Path $base ('Python' + $version + '\python.exe'))
+            }
+        }
+    }
+    foreach ($name in @('python', 'python3', 'py')) {
+        $command = Find-AlCommand $name
+        if ($command -and $command -notlike '*\WindowsApps\*') { $candidates += $command }
+    }
+    foreach ($exe in $candidates) {
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        try {
+            $value = & $exe -c "import sys; sys.exit(1) if not ((3,9) <= sys.version_info < (3,13)) else print(sys.executable)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $value -and (Test-Path -LiteralPath $value)) { return [string]$value }
+        } catch {}
+    }
+    return $null
+}
+function Test-AlProject([string]$Dir) {
+    if (-not $Dir) { return $false }
+    $pkg = Join-Path $Dir 'package.json'
+    if (-not (Test-Path -LiteralPath $pkg -PathType Leaf)) { return $false }
+    try { return ((Get-Content -LiteralPath $pkg -Raw | ConvertFrom-Json).name -eq 'alexandria-lib') }
+    catch { return $false }
+}
+
+try {
+    Write-Host ''
+    Write-AlText '  ALEXANDRIA / LIB' 'Cyan'
+    Write-AlText '  Установка · Windows' 'DarkGray'
+    Write-AlText '  ~ Процент оценивается по времени' 'DarkGray'
+    Write-Host ''
+    Write-AlLog 'AlexandriaLib installer'
+
+    $root = $null
+    if (Test-AlProject (Get-Location).Path) { $root = (Get-Location).Path }
+    elseif ($PSScriptRoot) {
+        $candidate = Join-Path $PSScriptRoot '..'
+        if (Test-AlProject $candidate) { $root = (Resolve-Path -LiteralPath $candidate).Path }
+    }
+
+    Start-AlStep 'Проверка Git'
+    if (-not $root) {
+        $git = Find-AlCommand 'git'
+        if (-not $git) { Install-AlWinget 'Git.Git'; $git = Find-AlCommand 'git' }
+        if (-not $git) { throw 'Git не найден. Откройте новый PowerShell после установки Git.' }
+        Complete-AlStep ((& $git --version) -join ' ')
+    } else { Complete-AlStep 'Локальная копия, Git не требуется' }
+
+    Start-AlStep 'Проверка Node.js >= 22.13'
+    if (-not (Test-AlNode)) { Install-AlWinget 'OpenJS.NodeJS.LTS' }
+    if (-not (Test-AlNode)) { throw 'Требуется Node.js 22.13+ с npm. Проверьте PATH и повторите запуск.' }
+    $node = Find-AlCommand 'node'
+    $npm = Find-AlCommand 'npm.cmd'
+    Complete-AlStep ('Node.js ' + ((& $node -v) -join ' '))
+
+    Start-AlStep 'Проверка Python 3.9–3.12'
+    $python = Find-AlPython
+    if (-not $python) {
+        Install-AlWinget 'Python.Python.3.12'
+        $python = Find-AlPython
+    }
+    if (-not $python) { throw 'Python не найден. Установите Python 3.12 с добавлением в PATH.' }
+    $env:ALEXANDRIA_PYTHON = $python
+    Complete-AlStep ((& $python -V) -join ' ')
+
+    Start-AlStep 'Подготовка проекта'
+    if ($root) {
+        Complete-AlStep ('Локальная копия: ' + $root)
     } else {
-        Write-Host 'Installing Node.js LTS...'
-    }
-    if (-not (Install-WingetPkg 'OpenJS.NodeJS.LTS')) {
-        Write-Host 'ERROR: install Node.js LTS from https://nodejs.org/ and re-run.'
-        exit 1
-    }
-    Refresh-Path
-    if (-not (Test-Cmd 'node')) {
-        Write-Host 'ERROR: Node installed but not on PATH. Open a NEW PowerShell and re-run.'
-        exit 1
-    }
-    $major = [int]((node -v) -replace '^v', '').Split('.')[0]
-    if ($major -lt $MinNode) {
-        Write-Host "ERROR: Node.js >= $MinNode required (found $(node -v))"
-        exit 1
-    }
-    Write-Host ("Node: $(node -v)")
-}
-
-function Ensure-Python {
-    $py = $null
-    foreach ($c in @('python', 'python3', 'py')) {
-        if (Test-Cmd $c) {
-            try {
-                $verOut = & $c -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>$null
-                if ($LASTEXITCODE -eq 0 -and $verOut) {
-                    $parts = $verOut.Trim().Split('.')
-                    if ([int]$parts[0] -gt 3 -or ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 9)) {
-                        $py = $c
-                        break
-                    }
-                }
-            } catch {}
+        $target = if ($env:ALEXANDRIA_DIR) { $env:ALEXANDRIA_DIR } else { Join-Path $HOME 'AlexandriaLib' }
+        $target = [IO.Path]::GetFullPath($target)
+        if (Test-Path -LiteralPath (Join-Path $target '.git')) {
+            if (-not (Test-AlProject $target)) { throw 'В целевой папке находится другой проект.' }
+            Invoke-AlTask $git @('-C', $target, 'pull', '--ff-only') ''
+        } else {
+            if ((Test-Path -LiteralPath $target) -and @(Get-ChildItem -LiteralPath $target -Force).Count -gt 0) {
+                throw ('Целевая папка уже содержит файлы: ' + $target)
+            }
+            Invoke-AlTask $git @('clone', '--depth', '1', $AlRepo, $target) ''
         }
+        if (-not (Test-AlProject $target)) { throw 'В репозитории не найден package.json AlexandriaLib.' }
+        $root = $target
+        Complete-AlStep ('Проект: ' + $root)
     }
-    if ($py) {
-        $v = & $py -V 2>&1
-        Write-Host ("Python: $v")
-        return
-    }
-    Write-Host 'Installing Python 3.12...'
-    if (-not (Install-WingetPkg 'Python.Python.3.12')) {
-        if (-not (Install-WingetPkg 'Python.Python.3.11')) {
-            Write-Host 'ERROR: install Python 3.9+ from https://www.python.org/downloads/'
-            Write-Host '       Enable «Add python.exe to PATH» during setup.'
-            exit 1
-        }
-    }
-    Refresh-Path
-    if (-not (Test-Cmd 'python') -and -not (Test-Cmd 'py')) {
-        Write-Host 'ERROR: Python installed but not on PATH. Open a NEW PowerShell and re-run.'
-        exit 1
-    }
-    $v = if (Test-Cmd 'python') { python -V 2>&1 } else { py -V 2>&1 }
-    Write-Host ("Python: $v")
-}
 
-$Root = $null
-if ((Test-Path 'package.json') -and ((Get-Content 'package.json' -Raw) -match '"name"\s*:\s*"alexandria-lib"')) {
-    $Root = (Get-Location).Path
-    Write-Host 'Using current directory'
-} elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot '..\package.json'))) {
-    $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-    Write-Host 'Using repo next to script'
-} else {
-    Ensure-Git
-    Ensure-Node
-    Ensure-Python
-    $Target = if ($env:ALEXANDRIA_DIR) { $env:ALEXANDRIA_DIR } else { Join-Path $HOME $RepoName }
-    if (Test-Path (Join-Path $Target '.git')) {
-        Write-Host "Updating $Target"
-        git -C $Target pull --ff-only 2>$null | Out-Null
+    Start-AlStep 'Установка зависимостей Node.js'
+    if (Test-Path -LiteralPath (Join-Path $root 'package-lock.json')) {
+        Invoke-AlTask $npm @('ci', '--no-fund', '--no-audit') $root
     } else {
-        Write-Host "Cloning repository → $Target"
-        git clone --depth 1 $RepoUrl $Target
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Invoke-AlTask $npm @('install', '--no-fund', '--no-audit') $root
     }
-    $Root = $Target
+    Complete-AlStep 'Зависимости Node.js готовы'
+
+    Start-AlStep 'Создание виртуального окружения'
+    Invoke-AlTask $node @('scripts/setup-step.js', 'venv') $root
+    Complete-AlStep 'Окружение Python готово'
+
+    Start-AlStep 'Установка PyTorch и пакетов TTS'
+    Invoke-AlTask $node @('scripts/setup-step.js', 'packages') $root
+    Complete-AlStep 'Пакеты TTS готовы'
+
+    Start-AlStep 'Загрузка моделей RUAccent и Silero'
+    Invoke-AlTask $node @('scripts/setup-step.js', 'models') $root
+    Complete-AlStep 'Модели TTS готовы'
+    Write-Host ''
+    Write-Host '  Установка завершена' -ForegroundColor Green
+    Write-Host ('  Запуск: cd "' + $root + '"; npm start') -ForegroundColor White
+    Write-Host '  Адрес:  http://localhost:8766' -ForegroundColor Cyan
+    Write-Host ('  Журнал: ' + $AlLog) -ForegroundColor DarkGray
+} catch {
+    if ($AlInteractive) { Write-Host '' }
+    Write-Host ('  Ошибка: ' + $_.Exception.Message) -ForegroundColor Red
+    Write-Host ('  Журнал: ' + $AlLog) -ForegroundColor Yellow
+    if (Test-Path -LiteralPath $AlLog) { Get-Content -LiteralPath $AlLog -Tail 12 | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor DarkGray } }
+    throw
 }
-
-Set-Location $Root
-Write-Host "project: $Root"
-
-Ensure-Git
-Ensure-Node
-Ensure-Python
-
-Write-Host 'npm install...'
-npm install --no-fund --no-audit
-if ($LASTEXITCODE -ne 0) {
-    Write-Host 'ERROR: npm install failed'
-    exit $LASTEXITCODE
-}
-
-Write-Host 'Python venv + pip + TTS models (first time can take several minutes)...'
-npm run setup
-if ($LASTEXITCODE -ne 0) {
-    Write-Host 'ERROR: setup failed'
-    exit $LASTEXITCODE
-}
-
-Write-Host ''
-Write-Host 'Installation complete'
-Write-Host "Path:  $Root"
-Write-Host "Start: cd `"$Root`"; npm start"
-Write-Host 'Open:  http://localhost:3000'
-Write-Host ''

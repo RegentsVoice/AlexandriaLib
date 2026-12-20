@@ -2,9 +2,6 @@ let libQuery = "";
 let libStatus = (localStorage.getItem("al_lib_status") || localStorage.getItem("sr_lib_status")) || "all";
 let detailBookId = null;
 let libSort = (localStorage.getItem("al_lib_sort") || localStorage.getItem("sr_lib_sort")) || "recent";
-let libScope = "all";
-let selectedBookIds = new Set();
-let detailSaveTimer = null;
 
 async function loadBooks() {
   books = await api("/api/books");
@@ -15,8 +12,6 @@ function openUploadModal() {
   pendingUploadFile = null;
   const name = $("#uploadFileName");
   if (name) name.textContent = "Выберите файл";
-  const cb = $("#uploadIsPrivate");
-  if (cb) cb.checked = false;
   const btn = $("#btnUploadSubmit");
   if (btn) btn.disabled = true;
   $("#uploadOverlay")?.classList.remove("hidden");
@@ -31,23 +26,28 @@ function closeUploadModal() {
   if (fi2) fi2.value = "";
 }
 
-async function submitUpload() {
+async function submitUpload(allowDuplicate = false) {
+  if (allowDuplicate !== true) allowDuplicate = false;
   if (!pendingUploadFile) return;
-  const isPrivate = !!$("#uploadIsPrivate")?.checked;
   const btn = $("#btnUploadSubmit");
   if (btn) btn.disabled = true;
 
   const form = new FormData();
   form.append("book", pendingUploadFile);
-  form.append("isPrivate", isPrivate ? "true" : "false");
 
   try {
-    const res = await fetch("/api/books", {
+    const res = await fetch("/api/books" + (allowDuplicate ? "?allowDuplicate=1" : ""), {
       method: "POST",
       body: form,
       credentials: "same-origin",
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && data.duplicate && !allowDuplicate) {
+      if (confirm("«" + data.duplicate.title + "» уже есть в библиотеке. Загрузить ещё одну копию?"))
+        return await submitUpload(true);
+      if (btn) btn.disabled = false;
+      return;
+    }
     if (!res.ok) throw new Error(data.error || "Ошибка");
     const priv = data.isPrivate ? " · личная" : "";
     showToast(`Добавлено: «${data.title}» (${data.chaptersCount} гл.)${priv}`, "ok", 3500);
@@ -84,9 +84,8 @@ function fitCoverImage(img, host) {
 function coverGradient(title) {
   let h = 0;
   for (let i = 0; i < title.length; i++) h = (h * 31 + title.charCodeAt(i)) >>> 0;
-  const a = h % 360;
-  const b = (h * 7) % 360;
-  return `linear-gradient(145deg, hsl(${a} 42% 28%), hsl(${b} 48% 18%))`;
+  const light = 25 + h % 10;
+  return `linear-gradient(145deg, hsl(0 0% ${light}%), hsl(0 0% 17%))`;
 }
 
 function bookStatus(b) {
@@ -105,13 +104,6 @@ function filteredBooks() {
         (b.title || "").toLowerCase().includes(q) ||
         (b.author || "").toLowerCase().includes(q)
     );
-  }
-  if (libScope === "mine" && currentUser) {
-    list = list.filter((b) => b.ownerId === currentUser.id);
-  } else if (libScope === "public") {
-    list = list.filter((b) => !b.isPrivate);
-  } else if (libScope === "private") {
-    list = list.filter((b) => !!b.isPrivate);
   }
   if (libStatus && libStatus !== "all") {
     list = list.filter((b) => bookStatus(b) === libStatus);
@@ -134,19 +126,8 @@ function renderLibrary() {
   const items = filteredBooks();
   const contSec = $("#continueSection");
   const contList = $("#continueList");
-  const sectionTitle = $("#librarySectionTitle");
 
   if (list) list.classList.add("books-grid");
-
-  if (sectionTitle) {
-    const titles = {
-      all: "Все книги",
-      reading: "Читаю",
-      queue: "В очереди",
-      finished: "Прочитано",
-    };
-    sectionTitle.textContent = titles[libStatus] || "Все книги";
-  }
 
   const continueBooks = books
     .filter((b) => (b.progress || 0) > 0 && (b.progress || 0) < 100)
@@ -213,22 +194,10 @@ function renderLibrary() {
       const media = hasCover
         ? `<img class="bc-img" src="/api/books/${b.id}/cover" alt="" loading="lazy" draggable="false" />`
         : `<div class="bc-placeholder" style="background:${coverGradient(b.title || "")}"><span>${escapeHtml(letter)}</span></div>`;
-      const priv = b.isPrivate
-        ? `<span class="bc-private" title="Личная книга">личная</span>`
-        : "";
-      const owner =
-        currentUser &&
-        currentUser.isAdmin &&
-        b.ownerName &&
-        b.ownerId !== currentUser.id
-          ? `<span class="bc-owner" title="Владелец">${escapeHtml(b.ownerName)}</span>`
-          : "";
-      return `<article class="bc${hasCover ? " has-cover" : ""}${b.isPrivate ? " is-private" : ""}" data-id="${b.id}">
+      return `<article class="bc${hasCover ? " has-cover" : ""}" data-id="${b.id}" tabindex="0" role="button" aria-label="${escapeHtml(b.title)}">
   <div class="bc-media">${media}</div>
   <div class="bc-ui">
 
-    ${priv}
-    ${owner}
     <span class="bc-progress">${prog}%</span>
     <button type="button" class="bc-delete delete-btn" data-id="${b.id}" title="Удалить" aria-label="Удалить">
       <svg class="icon"><use href="#i-trash"/></svg>
@@ -243,6 +212,11 @@ function renderLibrary() {
     .join("");
 
   list.querySelectorAll(".bc").forEach((card) => {
+    card.addEventListener("keydown", (e) => {
+      if (e.target !== card || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      openBookDetail(card.dataset.id);
+    });
     const img = card.querySelector(".bc-img");
     if (img) {
       img.addEventListener("error", () => {
@@ -276,17 +250,12 @@ function renderLibrary() {
   });
 }
 
-let adminViewBooks = [];
-let adminViewUserId = null;
-let adminViewOpen = false;
-
 function findBookById(id) {
-  return books.find((b) => b.id === id) || adminViewBooks.find((b) => b.id === id) || null;
+  return books.find((b) => b.id === id) || null;
 }
 
 function canEditBookLocal(book) {
   if (!book || !currentUser) return false;
-  if (currentUser.isAdmin) return true;
   return Number(book.ownerId) === Number(currentUser.id);
 }
 
@@ -320,14 +289,16 @@ function openBookDetail(id) {
   $("#libraryView").classList.add("hidden");
   $("#bookDetailView").classList.remove("hidden");
   $("#readerView").classList.add("hidden");
-  if (adminViewOpen) {
-    $("#userLibraryOverlay")?.classList.add("hidden");
-  }
 
   renderBookDetail(book);
 }
 
 function renderBookDetail(book) {
+  setDetailEditing(false);
+  $("#detailDisplayTitle").textContent = book.title || "Без названия";
+  $("#detailDisplayAuthor").textContent = book.author || "Автор неизвестен";
+  $("#detailDisplayDesc").textContent = book.description || "Описание пока не добавлено.";
+  $(".detail-description").classList.toggle("hidden", !book.description?.trim());
   const setVal = (sel, v) => {
     const el = $(sel);
     if (el && "value" in el) el.value = v ?? "";
@@ -377,6 +348,8 @@ function renderBookDetail(book) {
   const cont = $("#btnDetailContinue");
   const read = $("#btnDetailRead");
   if (cont && read) {
+    read.classList.toggle("btn-primary", progress <= 0 || progress >= 100);
+    read.classList.toggle("btn-secondary", progress > 0 && progress < 100);
     if (progress > 0 && progress < 100) {
       cont.classList.remove("hidden");
       cont.textContent = "Продолжить · " + progress + "%";
@@ -393,10 +366,8 @@ function renderBookDetail(book) {
   const stSel = $("#detailStatus");
   if (stSel) stSel.value = bookStatus(book);
 
-  const priv = $("#detailIsPrivate");
-  if (priv) priv.checked = !!book.isPrivate;
-
   const editable = canEditBookLocal(book);
+  $("#btnDetailEdit").classList.toggle("hidden", !editable);
   const metaSelectors = [
     "#detailTitle",
     "#detailAuthor",
@@ -413,25 +384,17 @@ function renderBookDetail(book) {
       el.disabled = !editable;
     }
   });
-  if (priv) {
-    priv.disabled = !editable;
-    const row = priv.closest(".switch-row, .detail-private, label");
-    if (row) {
-      row.classList.toggle("is-disabled", !editable);
-      row.classList.toggle("hidden", !editable);
-    }
-  }
   if (stSel) stSel.disabled = false;
 
   const del = $("#btnDetailDelete");
-  if (del) del.classList.toggle("hidden", !editable);
+  if (del) del.classList.add("hidden");
 
   const view = $("#bookDetailView");
   if (view) view.classList.toggle("detail-readonly", !editable);
 
   const ownerLine = $("#detailOwnerLine");
   if (ownerLine) {
-    if (book.ownerName) {
+    if (book.ownerName && Number(book.ownerId) !== Number(currentUser?.id)) {
       ownerLine.textContent = "Владелец: " + book.ownerName;
       ownerLine.classList.remove("hidden");
     } else {
@@ -441,27 +404,32 @@ function renderBookDetail(book) {
   }
 
   const coverActions = $("#detailCoverActions");
-  if (coverActions) coverActions.classList.toggle("hidden", !editable);
+  if (coverActions) coverActions.classList.add("hidden");
+}
+
+function setDetailEditing(editing) {
+  const view = $("#bookDetailView");
+  view.classList.toggle("detail-editing", editing);
+  $(".detail-editor").classList.toggle("hidden", !editing);
+  $("#btnDetailDelete").classList.toggle("hidden", !editing);
+  $("#detailCoverActions").classList.toggle("hidden", !editing);
+}
+
+function refreshDetailCover(book) {
+  const fields = ["#detailTitle", "#detailAuthor", "#detailSeries", "#detailYear", "#detailDesc"];
+  const editing = $("#bookDetailView").classList.contains("detail-editing");
+  const values = fields.map(sel => $(sel).value);
+  renderBookDetail(bookForCurrentUserView(book));
+  if (editing) {
+    fields.forEach((sel, i) => { $(sel).value = values[i]; });
+    setDetailEditing(true);
+  }
 }
 
 function closeBookDetail() {
   detailBookId = null;
   $("#bookDetailView").classList.add("hidden");
-  if (adminViewOpen) {
-    $("#userLibraryOverlay")?.classList.remove("hidden");
-    return;
-  }
   $("#libraryView").classList.remove("hidden");
-}
-
-function scheduleDetailSave() {
-  const book = findBookById(detailBookId);
-  if (!book) return;
-  const isStatusOnly =
-    document.activeElement && document.activeElement.id === "detailStatus";
-  if (!canEditBookLocal(book) && !isStatusOnly) return;
-  clearTimeout(detailSaveTimer);
-  detailSaveTimer = setTimeout(saveDetailBook, 450);
 }
 
 async function saveDetailBook() {
@@ -474,7 +442,7 @@ async function saveDetailBook() {
     const title = ($("#detailTitle")?.value || "").trim();
     if (!title) {
       showToast("Название не может быть пустым", "error");
-      return;
+      return false;
     }
     payload = {
       title,
@@ -483,7 +451,6 @@ async function saveDetailBook() {
       year: ($("#detailYear")?.value || "").trim(),
       description: ($("#detailDesc")?.value || "").trim(),
       status,
-      isPrivate: !!$("#detailIsPrivate")?.checked,
     };
   } else {
     payload = { status };
@@ -496,8 +463,10 @@ async function saveDetailBook() {
     });
     await loadBooks();
     showToast("Карточка сохранена", "ok", 2200);
+    return true;
   } catch (err) {
     showToast(err.message || "Ошибка сохранения", "error");
+    return false;
   }
 }
 
@@ -529,11 +498,7 @@ async function uploadDetailCover(file) {
     let updated = findBookById(detailBookId);
     if (updated) {
       updated.hasCover = true;
-      if (adminViewBooks.length) {
-        const ab = adminViewBooks.find((b) => b.id === detailBookId);
-        if (ab) ab.hasCover = true;
-      }
-      renderBookDetail(bookForCurrentUserView(updated));
+      refreshDetailCover(updated);
     }
   } catch (err) {
     showToast(err.message || "Ошибка загрузки обложки", "error");
@@ -552,7 +517,7 @@ async function removeDetailCover() {
     const updated = findBookById(detailBookId);
     if (updated) {
       updated.hasCover = false;
-      renderBookDetail(bookForCurrentUserView(updated));
+      refreshDetailCover(updated);
     }
   } catch (err) {
     showToast(err.message || "Ошибка удаления обложки", "error");

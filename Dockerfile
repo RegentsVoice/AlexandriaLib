@@ -14,24 +14,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install --omit=dev
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
-COPY python/requirements.txt python/hf_compat.py python/tts_server.py ./python/
+COPY python/requirements.txt python/hf_compat.py python/tts_server.py python/tts_cache.py python/silero_model.py python/tts_synthesis.py python/tts_text.py ./python/
 COPY lib ./lib
 COPY routes ./routes
 COPY public ./public
+COPY scripts/docker-start.js ./scripts/docker-start.js
+COPY scripts/maintenance.js ./scripts/maintenance.js
 COPY auth.js db.js server.js ./
 
 RUN python3 -m venv /app/python/.venv \
     && /app/python/.venv/bin/pip install --no-cache-dir --upgrade pip \
     && /app/python/.venv/bin/pip install --no-cache-dir \
         --extra-index-url https://download.pytorch.org/whl/cpu \
-        -r /app/python/requirements.txt
+        -r /app/python/requirements.txt \
+    && node -e "require('./lib/setup').writeSetupMarker()"
 
 ENV NODE_ENV=production
 ENV PORT=8766
 ENV HOST=0.0.0.0
+ENV ALEXANDRIA_DEFAULT_LOCALHOST_ONLY=0
 ENV TORCH_HOME=/app/python/.torch
 ENV HF_HOME=/app/python/.hf
 ENV NODE_OPTIONS=--no-warnings
@@ -42,4 +46,4 @@ EXPOSE 8766
 
 VOLUME ["/app/books", "/app/data", "/app/python/.torch", "/app/python/.hf"]
 
-CMD ["node", "server.js"]
+CMD ["node", "scripts/docker-start.js"]
