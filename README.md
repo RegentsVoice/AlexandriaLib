@@ -7,7 +7,7 @@
 <p align="center">Домашняя библиотека с читалкой и озвучкой книг.</p>
 
 <p align="center">
-  <a href="package.json"><img src="https://img.shields.io/badge/version-3.0-168a91" alt="Версия 3.0" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-3.1.1-168a91" alt="Версия 3.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="Лицензия AGPL-3.0" /></a>
 </p>
 
@@ -45,7 +45,7 @@ bash scripts/install-linux.sh
 
 Установщик проверит зависимости и скачает модели озвучки. Первая установка может занять несколько минут и потребовать несколько гигабайт места. В Linux для установки системных пакетов может понадобиться `sudo`, в Windows используется `winget`.
 
-При установке из Git новая копия по умолчанию окажется в папке `AlexandriaLib` в домашнем каталоге. Другой путь можно задать через `ALEXANDRIA_DIR`.
+При запуске через `irm` или `curl` проект устанавливается прямо в папку, где открыта консоль. Например, если вы открыли PowerShell в `C:\APP\Git\AlexandriaLib`, файлы появятся там. Существующие файлы с совпадающими именами установщик не перезаписывает. Чтобы выбрать другую папку, задайте `ALEXANDRIA_DIR` перед запуском.
 
 ### Запуск
 

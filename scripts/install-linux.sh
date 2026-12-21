@@ -163,16 +163,15 @@ is_project() {
 }
 prepare_project() {
   local target="$1"
-  if [[ -d "$target/.git" ]]; then
+  if [[ -e "$target/.git" ]]; then
     is_project "$target" || { printf 'В целевой папке другой проект.\n' >&2; return 1; }
     git -C "$target" pull --ff-only
   else
-    if [[ -e "$target" ]] && { [[ ! -d "$target" ]] || [[ -n "$(ls -A "$target")" ]]; }; then
-      printf 'Целевая папка уже содержит файлы: %s\n' "$target" >&2
-      return 1
-    fi
-    mkdir -p "$(dirname "$target")"
-    git clone --depth 1 "$repo_url" "$target"
+    mkdir -p "$target"
+    git -C "$target" init -b main
+    git -C "$target" remote add origin "$repo_url"
+    git -C "$target" fetch --depth 1 origin 'main:refs/remotes/origin/main'
+    git -C "$target" checkout --no-overwrite-ignore -B main --track origin/main
   fi
   is_project "$target"
 }
@@ -206,7 +205,7 @@ complete_step "$("$ALEXANDRIA_PYTHON" -V 2>&1)"
 
 start_step
 if [[ -z "$root" ]]; then
-  root="${ALEXANDRIA_DIR:-$HOME/AlexandriaLib}"
+  root="${ALEXANDRIA_DIR:-$PWD}"
   task prepare_project "$root"
   root="$(cd "$root" && pwd)"
 fi

@@ -191,16 +191,20 @@ try {
     if ($root) {
         Complete-AlStep ('Локальная копия: ' + $root)
     } else {
-        $target = if ($env:ALEXANDRIA_DIR) { $env:ALEXANDRIA_DIR } else { Join-Path $HOME 'AlexandriaLib' }
+        $target = if ($env:ALEXANDRIA_DIR) { $env:ALEXANDRIA_DIR } else { (Get-Location).Path }
         $target = [IO.Path]::GetFullPath($target)
         if (Test-Path -LiteralPath (Join-Path $target '.git')) {
             if (-not (Test-AlProject $target)) { throw 'В целевой папке находится другой проект.' }
             Invoke-AlTask $git @('-C', $target, 'pull', '--ff-only') ''
         } else {
-            if ((Test-Path -LiteralPath $target) -and @(Get-ChildItem -LiteralPath $target -Force).Count -gt 0) {
-                throw ('Целевая папка уже содержит файлы: ' + $target)
+            if (-not (Test-Path -LiteralPath $target)) {
+                New-Item -ItemType Directory -Path $target -Force | Out-Null
             }
-            Invoke-AlTask $git @('clone', '--depth', '1', $AlRepo, $target) ''
+            if (-not (Test-Path -LiteralPath $target -PathType Container)) { throw ('Это не папка: ' + $target) }
+            Invoke-AlTask $git @('init', '-b', 'main') $target
+            Invoke-AlTask $git @('remote', 'add', 'origin', $AlRepo) $target
+            Invoke-AlTask $git @('fetch', '--depth', '1', 'origin', 'main:refs/remotes/origin/main') $target
+            Invoke-AlTask $git @('checkout', '--no-overwrite-ignore', '-B', 'main', '--track', 'origin/main') $target
         }
         if (-not (Test-AlProject $target)) { throw 'В репозитории не найден package.json AlexandriaLib.' }
         $root = $target
