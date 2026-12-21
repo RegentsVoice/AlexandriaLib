@@ -112,6 +112,8 @@ const BookCatalog = (() => {
       const result = await api("/api/books/" + encodeURIComponent(id) + "/recognize", {
         method: "POST", body: JSON.stringify({ title, author: author || "" })
       });
+      if (typeof Achievements !== "undefined" && (result.candidates?.length || (result.local?.title && result.local?.author)))
+        Achievements.check(true);
       if (token !== request || !dialog.open) return;
       const local = result.local;
       if (local && (local.genres?.length || local.type !== "unknown"))

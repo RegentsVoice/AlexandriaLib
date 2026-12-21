@@ -540,6 +540,7 @@ async function advanceToChapter(chIndex, fromEnd) {
   catch (error) { showToast(error.message, "error"); return false; }
   if (currentBook !== book || generation !== ttsGeneration || ttsStopped) return false;
   if (sleepStopAtChapterEnd && !fromEnd) {
+    if (typeof Achievements !== "undefined") Achievements.sleepExpired();
     clearSleepTimer(true);
     finishTts();
     if (typeof showToast === "function") showToast("Таймер сна: конец главы", "ok");
@@ -978,6 +979,7 @@ function startSleepTimerFromUi() {
   sleepDurationMs = mins * 60 * 1000;
   sleepTimerEndsAt = Date.now() + sleepDurationMs;
   sleepTimerId = setTimeout(() => {
+    if (typeof Achievements !== "undefined") Achievements.sleepExpired();
     clearSleepTimer(true);
     stopTts();
     if (typeof showToast === "function") showToast("Таймер сна", "ok");

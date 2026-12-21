@@ -363,6 +363,7 @@ async function readerGoTo(ch, offset = 0, save = true, phase = 0) {
   offset = Math.max(0, Math.min(readerChapterText(ch).length, Math.trunc(offset) || 0));
   const changed = ch !== readerState.chapter || !readerState.flow;
   readerState.chapter = ch;
+  if (changed && typeof Achievements !== "undefined") Achievements.chapterVisited(book, ch);
   if (changed) readerState.phase = phase;
   readerState.offset = offset;
   currentChapterIndex = ch;
@@ -477,6 +478,12 @@ function restoreReadingView() { clearHighlight(); }
 function updatePageIndicator() {
   if (typeof StatsTracker !== "undefined") StatsTracker.sample();
   if (!currentBook) return;
+  if (typeof Achievements !== "undefined" && readerState.flow) {
+    let first = 0;
+    while (first < currentBook.chapters.length - 1 && readerIsTitleOnly(first)) first++;
+    Achievements.readingBoundary(currentBook, readerState.chapter === first && readerState.offset === 0,
+      !!readerCompletedPosition());
+  }
   const chapters = currentBook.chapters || [];
   const visibleEnd = readerMode() === "scroll" ? readerState.offset
     : readerState.page >= readerState.pages - 1
@@ -485,6 +492,10 @@ function updatePageIndicator() {
   const endChapter = readerState.page >= readerState.pages - 1 && readerState.previewComplete
     ? readerState.previewChapter : readerState.chapter;
   const endOffset = endChapter !== readerState.chapter ? readerChapterText(endChapter).length : visibleEnd;
+  if (typeof Achievements !== "undefined" && endChapter != null &&
+      endOffset >= readerChapterText(endChapter).length && endOffset > 0) {
+    Achievements.chapterEnded(currentBook, endChapter);
+  }
   const progress = ReaderText.progression(chapters, endChapter, endOffset) * 100;
   const percent = progress > 0 && progress < 1 ? "<1%" : Math.floor(progress) + "%";
   const indicator = $("#pageIndicator");
@@ -1131,6 +1142,7 @@ $("#pageBookmarkForm")?.addEventListener("submit", async e => {
       (book.bookmarks ||= []).unshift(mark);
     }
     if (currentBook === book) readerRenderMarks();
+    if (comment && typeof Achievements !== "undefined") Achievements.check(true);
     if (pageBookmarkState === state) pageBookmarkDialog.close();
     showToast("Закладка сохранена", "ok");
   } catch (err) {

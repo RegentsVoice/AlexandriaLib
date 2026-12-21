@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="field" x2=".45" y2="1"><stop stop-color="#b54845"/><stop offset="1" stop-color="#431e26"/></linearGradient>
+    <linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#ffe2a3"/><stop offset=".58" stop-color="#ac7540"/><stop offset="1" stop-color="#efc177"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#field)" stroke="#172430" stroke-width="1.5"/>
+  <rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+  <g stroke-linecap="round" stroke-linejoin="round"><path fill="#ffc668" d="M16 11L25 16L32 8L39 16L48 11L45 21H19Z"/><path fill="none" stroke="#ffc668" stroke-width="2" d="M20 24H44"/><path fill="none" stroke="#fff2cf" stroke-width="3.5" d="M28 43C29 56 52 56 52 40Q52 33 49 32"/><path fill="#ffc668" d="M51 31Q43 24 43 37L47 33L50 35Z"/><path fill="none" stroke="#fff2cf" stroke-width="2.5" d="M27 38L17 34M29 38L37 33M25 39L17 39L13 42M25 43L19 44L16 48M34 40L39 39L42 41M33 44L38 45L40 47"/><path fill="#fff2cf" d="M19 34Q8 38 11 25L15 31L20 27ZM35 35Q29 34 31 27L35 31L40 26Q42 33 35 35ZM28 32C20 32 21 47 28 48C35 47 36 32 28 32Z"/><path fill="none" stroke="#762835" stroke-width="1.6" d="M25 40H31M26 44H30"/></g>
+</svg>

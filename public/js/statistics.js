@@ -74,20 +74,28 @@ const ReadingStats = (() => {
   function achievementCards() {
     if (achievementError) return '<p class="stats-muted">Не удалось загрузить достижения.</p><button type="button" class="btn-secondary" data-achievements-retry>Повторить</button>';
     if (!achievementData) return '<p class="stats-muted">Загрузка достижений…</p>';
+    const medal = a => {
+      const url = typeof Achievements !== "undefined" ? Achievements.iconUrl(a.id) : "";
+      return '<span class="achievement-medal">' + (url ? '<img src="' + url + '" alt="" width="52" height="52">' : esc(a.icon)) + '</span>';
+    };
     const card = a => {
-      if (a.hidden && !a.earned) return '<article class="achievement-card is-secret"><span class="achievement-medal">?</span><div><strong>Скрытое достижение</strong><p>Условие откроется после получения.</p></div></article>';
+      if (a.hidden && !a.earned) return '<article class="achievement-card is-secret">' + medal(a) + '<div><strong>' + esc(a.title) + '</strong><p>Описание откроется после получения.</p></div></article>';
       const date = a.earnedAt ? new Date(a.earnedAt).toLocaleDateString("ru-RU") : "";
-      return '<article class="achievement-card ' + (a.earned ? "is-earned" : "") + '"><span class="achievement-medal">' + esc(a.icon) +
-        '</span><div class="achievement-card-info"><strong>' + esc(a.title) + '</strong><p>' + esc(a.description) + '</p>' +
+      return '<article class="achievement-card ' + (a.earned ? "is-earned" : "") + '">' + medal(a) +
+        '<div class="achievement-card-info"><strong>' + esc(a.title) + '</strong><p>' + esc(a.description) + '</p>' +
         (a.earned ? '<small>Получено · ' + date + '</small>' :
           '<div class="achievement-progress"><i style="width:' + Math.min(100, a.progress / a.target * 100) + '%"></i></div><small>' + num(a.progress) + ' / ' + num(a.target) + '</small>') +
         '</div></article>';
     };
-    const earned = achievementData.filter(a => a.earned).sort((a, b) => b.earnedAt - a.earnedAt);
-    const locked = achievementData.filter(a => !a.earned);
-    return section("Получено · " + earned.length + " / " + achievementData.length,
-      '<div class="achievement-grid">' + (earned.map(card).join("") || '<p class="stats-muted">Пока нет полученных достижений.</p>') + '</div>') +
-      section("Доступные достижения", '<div class="achievement-grid">' + locked.map(card).join("") + '</div>');
+    const group = (title, items) => {
+      if (!items.length) return "";
+      const earned = items.filter(a => a.earned).sort((a, b) => b.earnedAt - a.earnedAt);
+      const locked = items.filter(a => !a.earned);
+      return section(title + " · " + earned.length + " / " + items.length,
+        '<div class="achievement-grid">' + [...earned, ...locked].map(card).join("") + '</div>');
+    };
+    return group("Общие достижения", achievementData.filter(a => !a.hidden)) +
+      group("Скрытые достижения", achievementData.filter(a => a.hidden));
   }
   function filters() {
     const years = [...new Set([currentYear, ...(all?.years || [])])].sort().reverse();

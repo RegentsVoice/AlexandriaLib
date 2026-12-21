@@ -4,7 +4,7 @@ const { goals, saveGoals, statistics } = require("../lib/reading-stats");
 
 function registerStatisticsRoutes(app) {
   const userDb = req => db.getUserDb(db.findUserById(req.user.id).dbName);
-  const { evaluate, recordEvent, claimNotifications } = require("../lib/achievements");
+  const { evaluate, recordEvent, recordRationalityChapter, claimNotifications } = require("../lib/achievements");
   const { getChaptersPath } = require("../lib/books");
   const achievementList = (store, zone) => evaluate(store, id => db.getBookById(id), id => getChaptersPath(id, false), zone);
   const zoneFrom = value => {
@@ -22,10 +22,14 @@ function registerStatisticsRoutes(app) {
       const events = req.body?.events || [], store = userDb(req), now = Date.now();
       if (!Array.isArray(events) || events.length > 100) return res.status(400).json({ error: "Некорректные события." });
       for (const e of events) {
-        if (!e || !/^[a-f0-9-]{32,36}$/i.test(e.id || "") || !["open", "audio_start"].includes(e.kind) ||
+        if (!e || !/^[a-f0-9-]{32,36}$/i.test(e.id || "") ||
+            !["open", "audio_start", "chapter_end", "chapter_visit", "sleep_expired", "book_start", "book_finish"].includes(e.kind) ||
             typeof e.bookId !== "string" || !Number.isSafeInteger(e.at) || e.at < now - 30 * 86400000 || e.at > now + 120000) continue;
         const book = db.getBookById(e.bookId);
-        if (book && canSeeBook(book, req.user)) recordEvent(store, { ...e, timezone: zoneFrom(e.timezone) }, book);
+        if (book && canSeeBook(book, req.user)) {
+          if (e.kind === "chapter_end") await recordRationalityChapter(store, book, e.chapterIndex, id => getChaptersPath(id, false));
+          else recordEvent(store, { ...e, timezone: zoneFrom(e.timezone) }, book);
+        }
       }
       const list = await achievementList(store, zoneFrom(req.body?.timezone));
       const ids = new Set(claimNotifications(store));

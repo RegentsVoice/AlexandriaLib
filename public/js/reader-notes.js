@@ -216,6 +216,7 @@ annotationEditorForm?.addEventListener("submit", async e => {
       (book.annotations ||= []).push(note);
     }
     if (currentBook === book) renderReaderHighlights();
+    if (comment && typeof Achievements !== "undefined") Achievements.check(true);
     if (annotationEditorState === state) annotationEditor.close();
     showToast("Закладка сохранена", "ok");
   } catch (error) {

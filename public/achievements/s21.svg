@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="field" x2=".45" y2="1"><stop stop-color="#527748"/><stop offset="1" stop-color="#163531"/></linearGradient>
+    <linearGradient id="edge" x2=".5" y2="1"><stop stop-color="#ffe2a3"/><stop offset=".58" stop-color="#ac7540"/><stop offset="1" stop-color="#efc177"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#field)" stroke="#172430" stroke-width="1.5"/>
+  <rect x="4" y="4" width="56" height="56" rx="11" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+  <g stroke-linecap="round" stroke-linejoin="round"><path fill="#fff2cf" d="M29 27Q6 21 12 41Q20 47 29 31Z"/><path fill="none" stroke="#ffc668" stroke-width="2.5" d="M30 23L24 14M22 47L18 51"/><g transform="translate(64 0) scale(-1 1)"><path fill="#fff2cf" d="M29 27Q6 21 12 41Q20 47 29 31Z"/><path fill="none" stroke="#ffc668" stroke-width="2.5" d="M30 23L24 14M22 47L18 51"/></g><circle cx="32" cy="24" r="5" fill="#fff2cf"/><path fill="#ffc668" d="M27 31H37Q42 47 32 51Q22 47 27 31Z"/><path fill="none" stroke="#162533" stroke-width="2.4" d="M26 36H38"/><circle cx="32" cy="45" r="3" fill="#fffad1"/></g>
+</svg>

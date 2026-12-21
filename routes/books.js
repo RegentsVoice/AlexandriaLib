@@ -16,6 +16,7 @@ const { removeGeneratedTitles } = require("../lib/parsers");
 const { findDuplicate } = require("../lib/book-duplicates");
 const { validReadingPosition } = require("../lib/reading-position");
 const { recordCompletion } = require("../lib/reading-stats");
+const { recordBookEnd, recordRecognition } = require("../lib/achievements");
 const { fileMetadata, validateCatalog, recognize, catalogCover } = require("../lib/book-catalog");
 const { ensureChapterStore, readChapter } = require("../lib/chapter-store");
 const { searchChapters } = require("../lib/chapter-search");
@@ -508,7 +509,12 @@ function registerBookRoutes(app) {
       const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 300) : book.title;
       const author = typeof req.body?.author === "string" ? req.body.author.trim().slice(0, 200) : book.author;
       if (!title) return res.status(400).json({ error: "Укажите название книги" });
-      res.json(await recognize({ ...book, title, author }, getBookPath(book)));
+      const result = await recognize({ ...book, title, author }, getBookPath(book));
+      if (result.candidates.length || (result.local?.title && result.local?.author)) {
+        const user = db.findUserById(req.user.id);
+        recordRecognition(db.getUserDb(user.dbName), book);
+      }
+      res.json(result);
     } catch { res.status(500).json({ error: "Не удалось распознать книгу." }); }
   });
 
@@ -604,6 +610,11 @@ function registerBookRoutes(app) {
       else if (!st.status) st.status = "queue";
       db.setUserBookState(fullUser, book.id, st);
       if (!wasFinished && st.status === "finished") recordCompletion(db.getUserDb(fullUser.dbName), book);
+      if (progress === 100) {
+        const store = db.getUserDb(fullUser.dbName);
+        recordCompletion(store, book);
+        recordBookEnd(store, book);
+      }
       const saved = db.getUserBookState(fullUser, book.id);
       res.json({ ok: true, status: st.status, progress: st.progress, positionVersion: saved.positionVersion });
     } catch (err) {
