@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $AlRepo = if ($env:ALEXANDRIA_REPO) { $env:ALEXANDRIA_REPO } else { 'https://github.com/RegentsVoice/AlexandriaLib.git' }
 $AlSteps = @('Git', 'Node.js', 'Python', 'Проект', 'Пакеты Node.js', 'Окружение Python', 'Пакеты TTS', 'Модели TTS')
@@ -10,6 +10,26 @@ $AlLog = Join-Path ([IO.Path]::GetTempPath()) ('AlexandriaLib-install-' + (Get-D
 $AlInteractive = [Environment]::UserInteractive
 try { $AlInteractive = $AlInteractive -and -not [Console]::IsOutputRedirected } catch { $AlInteractive = $false }
 $AlColor = $AlInteractive -and -not (Test-Path Env:NO_COLOR)
+$AlCancelled = $false
+
+function Write-AlStatus([string]$Kind, [string]$Message) {
+    $colors = @{ Info = 'Gray'; OK = 'Green'; Warning = 'Yellow'; Error = 'Red'; Step = 'Cyan' }
+    Write-AlText ('  [' + $Kind + '] ' + $Message) ($colors[$Kind])
+}
+
+function Select-AlAction([string]$Action) {
+    $label = switch ($Action) {
+        'Install' { 'Установить библиотеку' }
+        'Update' { 'Обновить библиотеку' }
+        default { 'Проверить и восстановить окружение' }
+    }
+    if (-not $AlInteractive) { return ($Action -ne 'Update') }
+    Write-Host ''
+    Write-AlText ('  1. ' + $label) 'Cyan'
+    Write-Host '  0. Выход'
+    $choice = Read-Host '  Выберите действие [1]'
+    return ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim() -eq '1')
+}
 
 function Write-AlText([string]$Message, [string]$Color = 'Gray', [switch]$NoNewline) {
     if ($AlColor) { Write-Host $Message -ForegroundColor $Color -NoNewline:$NoNewline }
@@ -37,6 +57,7 @@ function Write-AlBar([int]$Percent, [string]$Label, [string]$Elapsed = '', [bool
 }
 function Start-AlStep([string]$Detail) {
     $script:AlWatch = [Diagnostics.Stopwatch]::StartNew()
+    Write-AlStatus Step $Detail
     Write-AlBar 0 $AlSteps[$AlStep]
     if ($AlInteractive) { Write-Host '' -NoNewline }
     Write-AlLog ('--- ' + $AlSteps[$AlStep] + ': ' + $Detail + ' ---')
@@ -52,7 +73,7 @@ function Complete-AlStep([string]$Detail) {
     $elapsed = if ($AlWatch) { '{0:00}:{1:00}' -f [int][Math]::Floor($AlWatch.Elapsed.TotalSeconds / 60), [int][Math]::Floor($AlWatch.Elapsed.TotalSeconds % 60) } else { '' }
     Write-AlBar 100 $AlSteps[$AlStep] $elapsed
     if ($AlInteractive) { Write-Host '' }
-    Write-AlText ('  + ' + $Detail) 'DarkGray'
+    Write-AlStatus OK $Detail
     $script:AlStep++
     Write-AlLog ('OK ' + $Detail)
 }
@@ -182,13 +203,14 @@ function Update-AlProject([string]$Dir) {
             Write-Warning 'Не удалось распознать номер версии.'; return
         }
         if ([version]$remoteVersion -le [version]$localVersion) {
-            Write-Host ('  Установлена версия ' + $localVersion + '. Обновление не требуется.')
+            Write-AlStatus OK ('Установлена версия ' + $localVersion + '. Обновление не требуется.')
+            if (-not (Select-AlAction 'Repair')) { $script:AlCancelled = $true }
             return
         }
-        Write-Host ('  Доступна версия ' + $remoteVersion + ' (установлена ' + $localVersion + ').')
-        if (-not $AlInteractive) { Write-Host '  Для обновления запустите установщик в интерактивном PowerShell.'; return }
-        $answer = Read-Host '  Обновить библиотеку? [д/Н]'
-        if ($answer -notmatch '^(д|да|y|yes)$') { Write-Host '  Обновление пропущено.'; return }
+        Write-AlStatus Info ('Установленная версия: ' + $localVersion)
+        Write-AlStatus Warning ('Доступна версия ' + $remoteVersion)
+        if (-not $AlInteractive) { Write-AlStatus Info 'Для обновления запустите установщик в интерактивном PowerShell.'; return }
+        if (-not (Select-AlAction 'Update')) { $script:AlCancelled = $true; return }
         if (Test-Path -LiteralPath (Join-Path $Dir 'data/.instance.lock')) {
             Write-Warning 'Остановите сервер перед обновлением и повторите установку.'; return
         }
@@ -213,7 +235,16 @@ try {
     Write-AlLog 'AlexandriaLib installer'
 
     $root = $null
-    if (Test-AlProject (Get-Location).Path) { $root = (Get-Location).Path }
+    $target = if ($env:ALEXANDRIA_DIR) {
+        [IO.Path]::GetFullPath($env:ALEXANDRIA_DIR)
+    } else {
+        Join-Path (Get-Location).Path 'AlexandriaLib'
+    }
+    if ($env:ALEXANDRIA_DIR) {
+        if (Test-AlProject $target) { $root = $target }
+    }
+    elseif (Test-AlProject (Get-Location).Path) { $root = (Get-Location).Path }
+    elseif (Test-AlProject $target) { $root = $target }
     elseif ($PSScriptRoot) {
         $candidate = Join-Path $PSScriptRoot '..'
         if (Test-AlProject $candidate) { $root = (Resolve-Path -LiteralPath $candidate).Path }
@@ -244,15 +275,20 @@ try {
     $env:ALEXANDRIA_PYTHON = $python
     Complete-AlStep ((& $python -V) -join ' ')
 
+    $AlFresh = $false
     Start-AlStep 'Подготовка проекта'
     if ($root) {
         Complete-AlStep ('Локальная копия: ' + $root)
     } else {
-        $target = if ($env:ALEXANDRIA_DIR) { $env:ALEXANDRIA_DIR } else { (Get-Location).Path }
         $target = [IO.Path]::GetFullPath($target)
         if (Test-Path -LiteralPath (Join-Path $target '.git')) {
             if (-not (Test-AlProject $target)) { throw 'В целевой папке находится другой проект.' }
         } else {
+            Write-AlStatus Info ('Папка установки: ' + $target)
+            if (-not (Select-AlAction 'Install')) { Write-AlStatus Info 'Установка отменена.'; return }
+            if ((Test-Path -LiteralPath $target) -and @(Get-ChildItem -LiteralPath $target -Force).Count -gt 0) {
+                throw 'Папка установки уже содержит файлы. Укажите другой путь через ALEXANDRIA_DIR.'
+            }
             if (-not (Test-Path -LiteralPath $target)) {
                 New-Item -ItemType Directory -Path $target -Force | Out-Null
             }
@@ -261,13 +297,21 @@ try {
             Invoke-AlTask $git @('remote', 'add', 'origin', $AlRepo) $target
             Invoke-AlTask $git @('fetch', '--depth', '1', 'origin', 'main:refs/remotes/origin/main') $target
             Invoke-AlTask $git @('checkout', '--no-overwrite-ignore', '-B', 'main', '--track', 'origin/main') $target
+            $AlFresh = $true
         }
         if (-not (Test-AlProject $target)) { throw 'В репозитории не найден package.json AlexandriaLib.' }
         $root = $target
         Complete-AlStep ('Проект: ' + $root)
     }
 
-    Update-AlProject $root
+    if ($AlFresh) {
+        Write-AlStatus OK 'Проект установлен.'
+    } elseif (Test-Path -LiteralPath (Join-Path $root '.git')) {
+        Update-AlProject $root
+    } elseif (Test-AlProject $root) {
+        if (-not (Select-AlAction 'Repair')) { $script:AlCancelled = $true }
+    }
+    if ($AlCancelled) { Write-AlStatus Info 'Установка отменена.'; return }
     Start-AlStep 'Установка зависимостей Node.js'
     if (Test-Path -LiteralPath (Join-Path $root 'package-lock.json')) {
         Invoke-AlTask $npm @('ci', '--no-fund', '--no-audit') $root

@@ -11,6 +11,8 @@ active_pid=''
 log_file="$(mktemp "${TMPDIR:-/tmp}/AlexandriaLib-install.XXXXXXXX.log")"
 interactive=0
 color=0
+action_selected=0
+cancelled=0
 if [[ -t 1 ]]; then
   interactive=1
   if [[ -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then color=1; fi
@@ -19,6 +21,29 @@ cyan='' green='' yellow='' red='' reset=''
 if (( color )); then
   cyan=$'\033[36m' green=$'\033[32m' yellow=$'\033[33m' red=$'\033[31m' reset=$'\033[0m'
 fi
+
+status() {
+  local kind="$1" message="$2" shade=''
+  case "$kind" in Step) shade="$cyan";; OK) shade="$green";; Warning) shade="$yellow";; Error) shade="$red";; esac
+  printf '  %s[%s]%s %s\n' "$shade" "$kind" "$reset" "$message"
+}
+
+choose_action() {
+  local action="$1" label choice
+  case "$action" in
+    install) label='Установить библиотеку';;
+    update) label='Обновить библиотеку';;
+    *) label='Проверить и восстановить окружение';;
+  esac
+  action_selected=1
+  if ! ( : </dev/tty ) 2>/dev/null; then
+    if [[ "$action" == update ]]; then cancelled=1; status Info 'Обновление пропущено без интерактивного терминала.'; fi
+    return 0
+  fi
+  printf '\n  1. %s\n  0. Выход\n' "$label"
+  if ! read -r -p '  Выберите действие [1]: ' choice </dev/tty; then cancelled=1; return 0; fi
+  if [[ -n "$choice" && "$choice" != 1 ]]; then cancelled=1; status Info 'Действие отменено.'; fi
+}
 
 bar() {
   local estimated="${1:-}" elapsed="${2:-}" filled=$((20 * percent / 100)) left right prefix=' ' shade="$cyan"
@@ -34,6 +59,7 @@ bar() {
 start_step() {
   percent=0
   step_started=$SECONDS
+  status Step "${steps[$step]}"
   if (( interactive )); then printf '\r\033[K'; fi
   bar
   if (( ! interactive )); then printf '\n'; fi
@@ -53,7 +79,7 @@ complete_step() {
   local duration=$((SECONDS - step_started))
   bar '' "$(printf '%02d:%02d' "$((duration / 60))" "$((duration % 60))")"
   printf '\n'
-  printf '  %s+%s %s\n' "$green" "$reset" "$1"
+  status OK "$1"
   step=$((step + 1))
   printf 'OK %s\n' "$1" >> "$log_file"
 }
@@ -181,7 +207,7 @@ update_project() {
   if ! have git; then printf '  Git не найден. Проверка обновлений пропущена.\n'; return 0; fi
   branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD || true)"
   if [[ "$branch" != main ]]; then printf '  Проверка пропущена: текущая ветка не main.\n'; return 0; fi
-  printf '  Проверка версии в Git…\n'
+  status Step 'Проверка версии в Git'
   if ! GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --no-tags origin main; then
     printf '  Не удалось проверить обновления. Установка продолжится с текущей версией.\n' >&2
     return 0
@@ -196,14 +222,13 @@ update_project() {
     printf '  Не удалось распознать номер версии.\n' >&2; return 0
   fi
   if ! node -e 'const a=process.argv[1].split(".").map(BigInt), b=process.argv[2].split(".").map(BigInt); const i=a.findIndex((v,i)=>v!==b[i]); process.exit(i>=0 && b[i]>a[i] ? 0 : 1)' "$local_version" "$remote_version"; then
-    printf '  Установлена версия %s. Обновление не требуется.\n' "$local_version"; return 0
+    status OK "Установлена версия $local_version. Обновление не требуется."
+    return 0
   fi
-  printf '  Доступна версия %s (установлена %s).\n' "$remote_version" "$local_version"
-  if ! ( : </dev/tty ) 2>/dev/null; then
-    printf '  Для обновления запустите установщик в интерактивном терминале.\n'; return 0
-  fi
-  if ! read -r -p '  Обновить библиотеку? [д/Н] ' answer </dev/tty; then return 0; fi
-  case "${answer,,}" in д|да|y|yes) ;; *) printf '  Обновление пропущено.\n'; return 0 ;; esac
+  status Info "Установленная версия: $local_version"
+  status Warning "Доступна версия $remote_version"
+  choose_action update
+  if (( cancelled )); then return 0; fi
   if [[ -e "$dir/data/.instance.lock" ]]; then
     printf '  Остановите сервер перед обновлением и повторите установку.\n' >&2; return 0
   fi
@@ -220,7 +245,11 @@ update_project() {
 
 printf '\n%s  ALEXANDRIA / LIB%s\n  Установка · Linux\n  ~ Процент оценивается по времени\n' "$cyan" "$reset"
 root=''
-if is_project "$PWD"; then root="$PWD"
+target="${ALEXANDRIA_DIR:-$PWD/AlexandriaLib}"
+if [[ -n "${ALEXANDRIA_DIR:-}" ]]; then
+  if is_project "$target"; then root="$(cd "$target" && pwd)"; fi
+elif is_project "$PWD"; then root="$PWD"
+elif is_project "$target"; then root="$(cd "$target" && pwd)"
 else
   script_path="${BASH_SOURCE[0]:-}"
   if [[ -n "$script_path" && -f "$script_path" ]]; then
@@ -247,13 +276,24 @@ complete_step "$("$ALEXANDRIA_PYTHON" -V 2>&1)"
 
 start_step
 if [[ -z "$root" ]]; then
-  root="${ALEXANDRIA_DIR:-$PWD}"
+  root="$target"
+  if [[ ! -e "$root/.git" ]]; then
+    status Info "Папка установки: $root"
+    choose_action install
+    if (( cancelled )); then exit 0; fi
+    if [[ -d "$root" && -n "$(ls -A -- "$root")" ]]; then
+      status Error 'Папка установки уже содержит файлы. Укажите другой путь через ALEXANDRIA_DIR.'
+      exit 1
+    fi
+  fi
   task prepare_project "$root"
   root="$(cd "$root" && pwd)"
 fi
 complete_step "Проект: $root"
 cd "$root"
 update_project "$root"
+if (( ! action_selected )); then choose_action repair; fi
+if (( cancelled )); then exit 0; fi
 
 start_step
 if [[ -f package-lock.json ]]; then task npm ci --no-fund --no-audit

@@ -1,6 +1,6 @@
 {
   "name": "alexandria-lib",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "AlexandriaLib — self-hosted ebook library & reader with TTS (txt, fb2, epub)",
   "main": "server.js",
   "engines": { "node": ">=22.13.0" },
