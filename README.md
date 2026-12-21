@@ -5,7 +5,7 @@
 <h1 align="center">AlexandriaLib</h1>
 
 <p align="center">
-  <a href="version"><img src="https://img.shields.io/badge/version-3.3.1-168a91" alt="Версия 3.3.1" /></a>
+  <a href="version"><img src="https://img.shields.io/badge/version-3.4.0-168a91" alt="Версия 3.4.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="Лицензия AGPL-3.0" /></a>
 </p>
 
