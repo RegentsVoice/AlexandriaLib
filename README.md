@@ -5,7 +5,7 @@
 <h1 align="center">AlexandriaLib</h1>
 
 <p align="center">
-  <a href="version"><img src="https://img.shields.io/badge/version-3.5.2-168a91" alt="Версия 3.5.2" /></a>
+  <a href="version"><img src="https://img.shields.io/badge/version-3.5.3-168a91" alt="Версия 3.5.3" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="Лицензия AGPL-3.0" /></a>
 </p>
 
@@ -50,6 +50,8 @@ npm ci
 npm run setup
 npm start
 ```
+
+В разделе «Достижения» видны награды, их прогресс и даты получения. Тематические и скрытые достижения открываются по мере чтения и прослушивания. Уведомления показываются один раз, награды сохраняются в аккаунте.
 
 ## Распознавание книг
 
