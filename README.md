@@ -20,7 +20,7 @@
 В PowerShell выполните
 
 ```powershell
-irm https://raw.githubusercontent.com/RegentsVoice/AlexandriaLib/main/scripts/install-windows.ps1 | iex
+(irm https://raw.githubusercontent.com/RegentsVoice/AlexandriaLib/main/scripts/install-windows.ps1).TrimStart([char]0xFEFF) | iex
 ```
 
 ### Linux
