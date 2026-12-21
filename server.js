@@ -26,9 +26,16 @@ const {
   startPythonServer,
   getPythonProcess,
 } = require("./lib/setup");
+const { registerUpdateRoutes } = require("./routes/update");
 const { registerBookRoutes } = require("./routes/books");
 const { registerTtsRoutes, checkLocalTts } = require("./routes/tts");
 const { registerPronunciationRoutes } = require("./lib/pronunciations");
+
+function shutdown() {
+  const pythonProcess = getPythonProcess();
+  if (pythonProcess) try { pythonProcess.kill("SIGTERM"); } catch (_) {}
+  process.exit(0);
+}
 
 function startExpress() {
   const app = express();
@@ -38,6 +45,7 @@ function startExpress() {
   app.use(authMiddleware);
   registerAuthRoutes(app);
   registerAdminRoutes(app);
+  registerUpdateRoutes(app, shutdown);
 
   app.get("/api/health", async (req, res) => {
     const tts = await checkLocalTts();
@@ -117,11 +125,6 @@ async function main() {
     consoleUI.info("Для восстановления моделей выполните npm run setup");
   }
 
-  const shutdown = () => {
-    const pythonProcess = getPythonProcess();
-    if (pythonProcess) try { pythonProcess.kill("SIGTERM"); } catch (_) {}
-    process.exit(0);
-  };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }

@@ -641,6 +641,15 @@
               </span>
             </label>
             <p class="settings-hint" id="cfgServerHint"></p>
+            <section class="device-settings" aria-labelledby="updateTitle">
+              <h4 class="settings-section-title" id="updateTitle">Обновление</h4>
+              <p class="settings-hint">Проверка версии и обновление проекта из Git. Во время обновления сервер перезапустится.</p>
+              <div class="device-settings-actions">
+                <button type="button" class="btn-secondary" id="checkProjectUpdate">Проверить обновления</button>
+                <button type="button" class="btn-primary" id="applyProjectUpdate" disabled>Обновить</button>
+              </div>
+              <p class="settings-hint" id="projectUpdateStatus" role="status" aria-live="polite"></p>
+            </section>
             <button type="button" class="btn-primary" id="btnSaveServerConfig">Сохранить</button>
           </div>
           <div class="settings-pane" data-pane="users" role="tabpanel" hidden>
@@ -700,6 +709,7 @@
   <script src="js/shared-pronunciations.js"></script>
   <script src="js/settings-profile.js"></script>
   <script src="js/settings.js"></script>
+  <script src="js/project-update.js"></script>
   <script src="js/quick-actions.js"></script>
   <script src="app.js"></script>
 </body>

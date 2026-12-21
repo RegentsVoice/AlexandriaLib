@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "setup": "node server.js --setup-only",
+    "update": "node scripts/update.js --interactive",
+    "update:check": "node scripts/update.js --check",
     "test": "node scripts/run-tests.js",
     "test:node": "node scripts/run-tests.js node",
     "test:python": "node scripts/run-tests.js python",
