@@ -199,7 +199,7 @@ prepare_project() {
   is_project "$target"
 }
 
-printf '\n%s  ALEXANDRIA / LIB%s\n  Установка · Linux\n  ~ Процент оценивается по времени\n' "$cyan" "$reset"
+printf '\n%s  ALEXANDRIA / LIB%s\n  Установка · Linux\n' "$cyan" "$reset"
 root=''
 target="${ALEXANDRIA_DIR:-$PWD/AlexandriaLib}"
 if [[ -n "${ALEXANDRIA_DIR:-}" ]]; then

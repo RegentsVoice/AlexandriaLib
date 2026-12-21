@@ -172,7 +172,6 @@ try {
     Write-Host ''
     Write-AlText '  ALEXANDRIA / LIB' 'Cyan'
     Write-AlText '  Установка · Windows' 'DarkGray'
-    Write-AlText '  ~ Процент оценивается по времени' 'DarkGray'
     Write-Host ''
     Write-AlLog 'AlexandriaLib installer'
 
