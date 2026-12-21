@@ -717,13 +717,22 @@
         <div><p class="stats-eyebrow">Профиль читателя</p><h2 id="statsTitle">Статистика</h2></div>
         <button type="button" id="statsClose" class="stats-close" aria-label="Закрыть">×</button>
       </header>
-      <div class="stats-body">
+      <div class="stats-toolbar">
         <div class="stats-filters">
           <label>Период <select id="statsYear"></select></label>
           <label>Книга <select id="statsBook"></select></label>
           <button type="button" id="statsExport" class="btn-secondary">Сохранить итоги</button>
         </div>
-        <div id="statsContent" aria-live="polite"></div>
+        <nav class="stats-tabs" role="tablist" aria-label="Разделы статистики">
+          <button type="button" role="tab" id="statsTabOverview" data-stats-tab="overview" aria-controls="statsContent">Обзор</button>
+          <button type="button" role="tab" id="statsTabCalendar" data-stats-tab="calendar" aria-controls="statsContent">Календарь</button>
+          <button type="button" role="tab" id="statsTabBooks" data-stats-tab="books" aria-controls="statsContent">Книги</button>
+          <button type="button" role="tab" id="statsTabHistory" data-stats-tab="history" aria-controls="statsContent">История</button>
+          <button type="button" role="tab" id="statsTabAchievements" data-stats-tab="achievements" aria-controls="statsContent">Достижения</button>
+        </nav>
+      </div>
+      <div class="stats-body">
+        <div id="statsContent" role="tabpanel" tabindex="0" aria-live="polite"></div>
       </div>
     </div>
   </div>

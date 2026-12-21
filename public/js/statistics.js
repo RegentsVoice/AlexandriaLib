@@ -1,6 +1,9 @@
 const ReadingStats = (() => {
   const overlay = $("#statsOverlay"), content = $("#statsContent");
   const yearSelect = $("#statsYear"), bookSelect = $("#statsBook");
+  const tabs = [...overlay.querySelectorAll("[data-stats-tab]")];
+  const body = overlay.querySelector(".stats-body");
+  let tab = "overview";
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const num = n => new Intl.NumberFormat("ru-RU").format(Math.round(n || 0));
   const esc = escapeHtml;
@@ -30,12 +33,28 @@ const ReadingStats = (() => {
     opener = document.activeElement;
     await StatsTracker.flush();
     year = currentYear; book = bookId || ""; chosenDay = "";
+    all = null; data = null;
+    selectTab("overview");
     $("#statsTitle").textContent = "Статистика · " + currentUser.username;
     overlay.classList.remove("hidden");
     StatsTracker.sample();
     $("#statsClose").focus();
-    all = null; data = null;
     await load(true);
+  }
+  function selectTab(next, focus = false) {
+    const active = tabs.find(t => t.dataset.statsTab === next);
+    if (!active) return;
+    tab = next;
+    for (const t of tabs) {
+      const selected = t === active;
+      t.setAttribute("aria-selected", String(selected));
+      t.tabIndex = selected ? 0 : -1;
+    }
+    content.setAttribute("aria-labelledby", active.id);
+    $("#statsExport").classList.toggle("hidden", tab !== "overview");
+    body.scrollTop = 0;
+    if (data) render();
+    if (focus) active.focus();
   }
   function filters() {
     const years = [...new Set([currentYear, ...(all?.years || [])])].sort().reverse();
@@ -154,18 +173,25 @@ const ReadingStats = (() => {
       '"><span><strong>' + esc(b.title) + '</strong><small>' + esc(b.author) + '</small></span><span>' + time(b.totalMs) + ' ›</span></button>').join("");
     const voices = data.voices.map(v => '<div class="stats-list-row"><strong>' + esc(v.voice) + '</strong><span>' +
       time(v.ms) + ' · ' + v.speed.toFixed(1) + '×</span></div>').join("");
-    content.innerHTML = metrics + section("Текущее время", periods) +
-      section("Цели на сегодня и год", nowGoals + '<details><summary>Изменить цели</summary>' + goalsForm() + '</details>') +
-      section("Календарь чтения · " + (year || currentYear), calendar()) +
-      section("По месяцам · " + (year || currentYear), monthChart()) +
-      section("Привычки", habits() + '<p class="stats-muted">Средняя скорость по учтённым словам · ' + num(wordsPerMinute) + ' сл./мин</p>') +
-      section("Книги", bookRows || '<p class="stats-muted">Пока нет записей.</p>') +
-      section("Голоса", voices || '<p class="stats-muted">Пока нет записей озвучки.</p>') +
-      section("Достижения", '<div class="stats-achievements">' + achievements + '</div>') +
-      section("История", '<div id="statsSessions">' + (sessions(data.sessions) || '<p class="stats-muted">Пока нет сеансов.</p>') +
-        '</div><button type="button" id="statsMore" class="btn-secondary ' + (data.sessionCount > data.sessions.length ? "" : "hidden") + '">Ещё</button>') +
-      '<p class="stats-muted">Учёт начинается после включения статистики в этой версии. Время чтения учитывается при активности, слова и главы оцениваются по продвижению. Пересекающееся время устройств учитывается один раз.</p>';
-    chosenDay = ""; showDay(today);
+    const empty = '<p class="stats-muted">Пока нет записей.</p>';
+    if (tab === "overview") {
+      content.innerHTML = metrics + section("Текущее время аккаунта", periods) +
+        section("Цели аккаунта", nowGoals + '<details><summary>Изменить цели</summary>' + goalsForm() + '</details>') +
+        '<p class="stats-muted">Время чтения учитывается при активности, слова и главы оцениваются по продвижению. Пересекающееся время устройств учитывается один раз.</p>';
+    } else if (tab === "calendar") {
+      content.innerHTML = section("Календарь чтения · " + (year || currentYear), calendar()) +
+        section("По месяцам · " + (year || currentYear), monthChart()) +
+        section("Привычки", habits() + '<p class="stats-muted">Средняя скорость по учтённым словам · ' + num(wordsPerMinute) + ' сл./мин</p>');
+      showDay(!year || year === currentYear ? today : (data.days[0]?.day || year + "-01-01"));
+    } else if (tab === "books") {
+      content.innerHTML = section("Книги", bookRows || empty) +
+        section("Голоса", voices || '<p class="stats-muted">Пока нет записей озвучки.</p>');
+    } else if (tab === "achievements") {
+      content.innerHTML = section("Достижения за всё время", '<div class="stats-achievements">' + achievements + '</div>');
+    } else if (tab === "history") {
+      content.innerHTML = section("История", '<div id="statsSessions">' + (sessions(data.sessions) || '<p class="stats-muted">Пока нет сеансов.</p>') +
+        '</div><button type="button" id="statsMore" class="btn-secondary ' + (data.sessionCount > data.sessions.length ? "" : "hidden") + '">Ещё</button>');
+    }
   }
   function showDay(key) {
     chosenDay = key;
@@ -201,6 +227,19 @@ const ReadingStats = (() => {
   $("#readerUserBadge").addEventListener("click", () => open());
   $("#btnDetailStats").addEventListener("click", () => open(detailBookId));
   $("#statsClose").addEventListener("click", close);
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => selectTab(t.dataset.statsTab));
+    t.addEventListener("keydown", e => {
+      let n;
+      if (e.key === "ArrowRight") n = (i + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") n = (i + tabs.length - 1) % tabs.length;
+      else if (e.key === "Home") n = 0;
+      else if (e.key === "End") n = tabs.length - 1;
+      else return;
+      e.preventDefault();
+      selectTab(tabs[n].dataset.statsTab, true);
+    });
+  });
   overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
   overlay.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); close(); }
@@ -212,7 +251,7 @@ const ReadingStats = (() => {
   content.addEventListener("click", async e => {
     const day = e.target.closest("[data-day]"), b = e.target.closest("[data-book]");
     if (day) showDay(day.dataset.day);
-    if (b) { book = b.dataset.book; load(); }
+    if (b) { book = b.dataset.book; selectTab("overview"); load(); }
     if (e.target.closest("[data-retry]")) load(true);
     const more = e.target.closest("#statsMore");
     if (more) {

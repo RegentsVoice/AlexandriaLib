@@ -1,4 +1,4 @@
-const CACHE = "al-static-v53";
+const CACHE = "al-static-v54";
 const ASSETS = [
   "/", "/index.html", "/style.css", "/modern.css", "/mobile.css", "/book-detail.css", "/pronunciation.css", "/app.js",
   "/js/core.js", "/js/tts.js", "/js/reader-text.js", "/js/reader-loader.js", "/js/library.js",
