@@ -176,12 +176,15 @@ const ReadingStats = (() => {
     const empty = '<p class="stats-muted">Пока нет записей.</p>';
     if (tab === "overview") {
       content.innerHTML = metrics + section("Текущее время аккаунта", periods) +
-        section("Цели аккаунта", nowGoals + '<details><summary>Изменить цели</summary>' + goalsForm() + '</details>') +
         '<p class="stats-muted">Время чтения учитывается при активности, слова и главы оцениваются по продвижению. Пересекающееся время устройств учитывается один раз.</p>';
+    } else if (tab === "goals") {
+      content.innerHTML = section("Цели аккаунта", nowGoals + '<details><summary>Изменить цели</summary>' + goalsForm() + '</details>') +
+        '<p class="stats-muted">Цели и их выполнение учитываются по всему аккаунту за текущие периоды.</p>';
+    } else if (tab === "habits") {
+      content.innerHTML = section("Когда вы читаете", habits() + '<p class="stats-muted">Чем насыщеннее цвет, тем больше времени чтения и озвучки. Средняя скорость · ' + num(wordsPerMinute) + ' сл./мин</p>');
     } else if (tab === "calendar") {
       content.innerHTML = section("Календарь чтения · " + (year || currentYear), calendar()) +
-        section("По месяцам · " + (year || currentYear), monthChart()) +
-        section("Привычки", habits() + '<p class="stats-muted">Средняя скорость по учтённым словам · ' + num(wordsPerMinute) + ' сл./мин</p>');
+        section("По месяцам · " + (year || currentYear), monthChart());
       showDay(!year || year === currentYear ? today : (data.days[0]?.day || year + "-01-01"));
     } else if (tab === "books") {
       content.innerHTML = section("Книги", bookRows || empty) +

@@ -210,3 +210,19 @@
   .stats-header #statsExport { grid-column: 1 / -1; }
   .stats-toolbar { padding: 0 14px; }
 }
+
+@media (min-width: 821px) {
+  .stats-header .stats-close { align-self: end; }
+}
+.stats-header .stats-filters select,
+.stats-header #statsExport,
+.stats-header .stats-close {
+  box-sizing: border-box;
+  height: 40px;
+  min-height: 40px;
+}
+.stats-header #statsExport { display: inline-flex; align-items: center; justify-content: center; }
+.stats-header #statsExport.hidden { display: none; }
+@media (max-width: 820px) {
+  .stats-header .stats-close { align-self: center; }
+}
