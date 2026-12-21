@@ -1,0 +1,30 @@
+.catalog-dialog {
+  width: min(660px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--ui-line);
+  border-radius: 20px;
+  background: var(--ui-panel);
+  color: var(--ui-ink);
+  box-shadow: var(--ui-shadow);
+}
+.catalog-dialog::backdrop { background: rgba(0, 0, 0, .48); }
+.catalog-dialog-head, .catalog-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.catalog-dialog-head h2 { margin: 0; font-size: 23px; }
+.catalog-dialog .detail-field { display: grid; gap: 6px; min-width: 0; }
+.catalog-dialog .field-input { width: 100%; min-width: 0; box-sizing: border-box; }
+.catalog-dialog > .btn-secondary { margin-top: 10px; }
+.catalog-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+.catalog-wide { grid-column: 1 / -1; }
+.catalog-dialog-actions { justify-content: flex-end; flex-wrap: wrap; }
+[data-pane="catalog"] #catalogRecognize { margin-top: 14px; }
+@media (max-width: 540px) {
+  .catalog-dialog { padding: 14px; }
+  .catalog-form { grid-template-columns: 1fr; }
+}

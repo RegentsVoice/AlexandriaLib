@@ -16,6 +16,7 @@ const { removeGeneratedTitles } = require("../lib/parsers");
 const { findDuplicate } = require("../lib/book-duplicates");
 const { validReadingPosition } = require("../lib/reading-position");
 const { recordCompletion } = require("../lib/reading-stats");
+const { fileMetadata, validateCatalog, recognize } = require("../lib/book-catalog");
 const { ensureChapterStore, readChapter } = require("../lib/chapter-store");
 const { searchChapters } = require("../lib/chapter-search");
 const {
@@ -186,12 +187,17 @@ function registerBookRoutes(app) {
         ownerId: req.user.id,
         ownerName: req.user.username,
       };
+      try {
+        const meta = await fileMetadata(req.file.path, ext);
+        book.catalog = { type: meta.type, genres: meta.genres, source: "file", sourceId: "" };
+      } catch (_) {}
 
       const chaptersPath = getChaptersPath(id, true);
       ensureDir(path.dirname(chaptersPath));
       fs.writeFileSync(chaptersPath, JSON.stringify(parsed.chapters), "utf8");
 
       db.insertBook(book);
+      if (book.catalog) db.updateBook(book.id, { catalog: book.catalog });
 
       res.json({
         id: book.id,
@@ -486,12 +492,21 @@ function registerBookRoutes(app) {
 
 
 
+  app.post("/api/books/:id/recognize", requireAuth, async (req, res) => {
+    try {
+      const book = db.getBookById(req.params.id);
+      if (!book || !canEditBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(await recognize(book, getBookPath(book)));
+    } catch { res.status(500).json({ error: "Не удалось распознать книгу." }); }
+  });
+
   app.patch("/api/books/:id", requireAuth, async (req, res) => {
     try {
       const book = db.getBookById(req.params.id);
       if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
       const editable = canEditBook(book, req.user);
-      const { title, author, series, year, description, status, isPrivate } = req.body || {};
+      const { title, author, series, year, description, status, isPrivate, catalog } = req.body || {};
       const fields = {};
       if (editable) {
         if (title != null) {
@@ -506,13 +521,17 @@ function registerBookRoutes(app) {
           fields.year = y ? Number(y) || null : null;
         }
         if (description != null) fields.description = String(description).trim();
+        if (catalog != null) {
+          try { fields.catalog = validateCatalog(catalog); }
+          catch (error) { return res.status(400).json({ error: error.message }); }
+        }
       } else if (
         title != null ||
         author != null ||
         series != null ||
         year != null ||
         description != null ||
-        isPrivate != null
+        isPrivate != null || catalog != null
       ) {
         return res.status(403).json({ error: "Нет прав на редактирование карточки" });
       }
@@ -532,6 +551,7 @@ function registerBookRoutes(app) {
         series: updated.series || "",
         year: updated.year || null,
         description: updated.description || "",
+        catalog: updated.catalog || {},
         status: st.status || "queue",
         positionVersion: st.positionVersion || 0,
         isPrivate: !!updated.isPrivate,

@@ -42,6 +42,8 @@ function initCoreSchema(db) {
   db.exec("CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
   db.exec("CREATE TABLE IF NOT EXISTS books (id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT DEFAULT '', format TEXT NOT NULL, filename TEXT, cover_file TEXT, added_at INTEGER NOT NULL, chapters_count INTEGER DEFAULT 0, page_count INTEGER DEFAULT 0, series TEXT DEFAULT '', year INTEGER, description TEXT DEFAULT '', is_private INTEGER NOT NULL DEFAULT 0, owner_id INTEGER, owner_name TEXT);");
   db.exec("CREATE INDEX IF NOT EXISTS idx_books_owner ON books(owner_id);");
+  if (!db.prepare("PRAGMA table_info(books)").all().some(col => col.name === "catalog"))
+    db.exec("ALTER TABLE books ADD COLUMN catalog TEXT NOT NULL DEFAULT '{}'");
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);");
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);");
   db.exec("CREATE TABLE IF NOT EXISTS file_cleanup (id TEXT PRIMARY KEY, payload TEXT NOT NULL);");
@@ -354,12 +356,16 @@ function deleteSessionsForUser(userId) {
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
 }
 
+function parseCatalog(value) {
+  try { return JSON.parse(value || "{}"); } catch { return {}; }
+}
+
 function loadBooks() {
   const db = getCore();
   return db.prepare(`
     SELECT id, title, author, format, filename, cover_file AS coverFile,
            added_at AS addedAt, chapters_count AS chaptersCount, page_count AS pageCount,
-           series, year, description, is_private AS isPrivate, owner_id AS ownerId, owner_name AS ownerName
+           series, year, description, catalog, is_private AS isPrivate, owner_id AS ownerId, owner_name AS ownerName
     FROM books ORDER BY added_at DESC
   `).all().map((b) => ({
     id: b.id,
@@ -374,6 +380,7 @@ function loadBooks() {
     series: b.series || "",
     year: b.year != null ? b.year : null,
     description: b.description || "",
+    catalog: parseCatalog(b.catalog),
     isPrivate: !!b.isPrivate,
     ownerId: b.ownerId != null ? b.ownerId : null,
     ownerName: b.ownerName || null,
@@ -385,7 +392,7 @@ function getBookById(id) {
   const b = db.prepare(`
     SELECT id, title, author, format, filename, cover_file AS coverFile,
            added_at AS addedAt, chapters_count AS chaptersCount, page_count AS pageCount,
-           series, year, description, is_private AS isPrivate, owner_id AS ownerId, owner_name AS ownerName
+           series, year, description, catalog, is_private AS isPrivate, owner_id AS ownerId, owner_name AS ownerName
     FROM books WHERE id = ?
   `).get(id);
   if (!b) return null;
@@ -402,6 +409,7 @@ function getBookById(id) {
     series: b.series || "",
     year: b.year != null ? b.year : null,
     description: b.description || "",
+    catalog: parseCatalog(b.catalog),
     isPrivate: !!b.isPrivate,
     ownerId: b.ownerId != null ? b.ownerId : null,
     ownerName: b.ownerName || null,
@@ -442,6 +450,7 @@ function updateBook(id, fields) {
     series: "series",
     year: "year",
     description: "description",
+    catalog: "catalog",
     isPrivate: "is_private",
     chaptersCount: "chapters_count",
     pageCount: "page_count",
@@ -453,7 +462,8 @@ function updateBook(id, fields) {
   for (const [k, col] of Object.entries(allowed)) {
     if (fields[k] !== undefined) {
       sets.push(`${col} = ?`);
-      if (k === "isPrivate") vals.push(fields[k] ? 1 : 0);
+      if (k === "catalog") vals.push(JSON.stringify(fields[k]));
+      else if (k === "isPrivate") vals.push(fields[k] ? 1 : 0);
       else vals.push(fields[k]);
     }
   }

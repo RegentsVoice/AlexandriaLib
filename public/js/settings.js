@@ -161,6 +161,7 @@ function selectSettingsTab(name) {
     if (on) p.removeAttribute("hidden");
     else p.setAttribute("hidden", "");
   });
+  if (name === "catalog" && typeof BookCatalog !== "undefined") BookCatalog.settings();
   if (name === "server" && currentUser?.isAdmin) loadServerConfig();
   if (name === "users" && currentUser?.isAdmin) loadAdminUsers();
   if (name === "keys" && typeof renderQuickSettings === "function") renderQuickSettings();

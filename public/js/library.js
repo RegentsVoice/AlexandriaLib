@@ -10,6 +10,7 @@ async function loadBooks() {
 
 function openUploadModal() {
   pendingUploadFile = null;
+  BookCatalog.uploadSetting();
   const name = $("#uploadFileName");
   if (name) name.textContent = "Выберите файл";
   const btn = $("#btnUploadSubmit");
@@ -51,8 +52,10 @@ async function submitUpload(allowDuplicate = false) {
     if (!res.ok) throw new Error(data.error || "Ошибка");
     const priv = data.isPrivate ? " · личная" : "";
     showToast(`Добавлено: «${data.title}» (${data.chaptersCount} гл.)${priv}`, "ok", 3500);
+    const recognizeAfterUpload = $("#uploadRecognize").checked;
     closeUploadModal();
     await loadBooks();
+    if (recognizeAfterUpload) await BookCatalog.open(data.id);
   } catch (err) {
     showToast(err.message || "Ошибка загрузки", "error");
     if (btn) btn.disabled = false;
@@ -294,6 +297,7 @@ function openBookDetail(id) {
 }
 
 function renderBookDetail(book) {
+  BookCatalog.detail(book);
   setDetailEditing(false);
   $("#detailDisplayTitle").textContent = book.title || "Без названия";
   $("#detailDisplayAuthor").textContent = book.author || "Автор неизвестен";
@@ -451,6 +455,7 @@ async function saveDetailBook() {
       series: ($("#detailSeries")?.value || "").trim(),
       year: ($("#detailYear")?.value || "").trim(),
       description: ($("#detailDesc")?.value || "").trim(),
+      catalog: BookCatalog.detailValue(book),
       status,
     };
   } else {

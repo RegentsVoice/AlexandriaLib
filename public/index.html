@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="book-detail.css" />
   <link rel="stylesheet" href="pronunciation.css" />
   <link rel="stylesheet" href="statistics.css" />
+  <link rel="stylesheet" href="book-catalog.css" />
 </head>
 <body data-theme="light">
 
@@ -309,6 +310,7 @@
               <button id="btnDetailRead" class="btn-secondary">Читать</button>
               <button type="button" id="btnDetailEdit" class="btn-secondary">Редактировать</button>
               <button type="button" id="btnDetailStats" class="btn-secondary">Статистика</button>
+              <button type="button" id="btnDetailRecognize" class="btn-secondary">Распознать</button>
             </div>
           </div>
           <div class="detail-editor hidden">
@@ -337,6 +339,20 @@
             <span>Описание</span>
             <textarea id="detailDesc" class="field-input field-textarea" rows="6" maxlength="2000" placeholder="Добавить описание…"></textarea>
           </label>
+          <label class="detail-field">
+            <span>Тип произведения</span>
+            <select id="detailCatalogType" class="field-input">
+              <option value="unknown">Неизвестно</option>
+              <option value="original">Оригинал</option>
+              <option value="fanfic">Фанфик</option>
+              <option value="translation">Перевод</option>
+            </select>
+          </label>
+          <label class="detail-field detail-field-block">
+            <span>Жанры</span>
+            <input id="detailCatalogGenres" class="field-input" maxlength="800" placeholder="Например, фантастика, детектив" />
+            <small class="settings-hint">Разделяйте жанры запятыми.</small>
+          </label>
           <label class="detail-field detail-field-block">
             <span>Статус чтения</span>
             <select id="detailStatus" class="field-input">
@@ -359,6 +375,9 @@
           <section class="detail-description">
             <h2>Описание</h2>
             <p id="detailDisplayDesc"></p>
+          </section>
+          <section class="detail-description hidden" id="detailCatalogInfo">
+            <h2>Тип и жанры</h2><p id="detailCatalogText"></p>
           </section>
         </div>
       </div>
@@ -483,10 +502,22 @@
           <button type="button" class="settings-tab" data-tab="pronunciations" role="tab" aria-selected="false">Произношение</button>
           <button type="button" class="settings-tab" data-tab="account" role="tab" aria-selected="false">Аккаунт</button>
           <button type="button" class="settings-tab" data-tab="keys" role="tab" aria-selected="false">Быстрые действия</button>
+          <button type="button" class="settings-tab" data-tab="catalog" role="tab" aria-selected="false">Каталог книг</button>
           <button type="button" class="settings-tab admin-only hidden" data-tab="server" role="tab" aria-selected="false">Сервер</button>
           <button type="button" class="settings-tab admin-only hidden" data-tab="users" role="tab" aria-selected="false">Пользователи</button>
         </nav>
         <div class="settings-body">
+          <div class="settings-pane" data-pane="catalog" role="tabpanel" hidden>
+            <div class="settings-heading"><h3>Каталог книг</h3><p>Распознавание по файлу и внешним каталогам.</p></div>
+            <label class="switch-row settings-switch">
+              <span class="switch-label">Искать сведения при добавлении</span>
+              <span class="switch"><input type="checkbox" id="catalogAuto" /><span class="switch-track" aria-hidden="true"></span></span>
+            </label>
+            <p class="settings-hint">Название и автор будут отправлены в Google Books, Open Library и Wikidata. Результат можно проверить перед сохранением.</p>
+            <h4 class="settings-section-title">Книги в библиотеке</h4>
+            <label class="detail-field"><span>Книга</span><select id="catalogBook" class="field-input"></select></label>
+            <button type="button" id="catalogRecognize" class="btn-secondary">Распознать книгу</button>
+          </div>
           <div class="settings-pane" data-pane="text" role="tabpanel" hidden>
             <div class="settings-heading"><h3>Чтение</h3><p>Настройте текст и перелистывание.</p></div>
             <div class="reading-sample" id="readingSample" aria-hidden="true">Образец текста для чтения</div>
@@ -690,6 +721,11 @@
           <span class="upload-drop-hint">.txt, .fb2 или .epub</span>
         </label>
         <p class="settings-hint">Книга будет доступна в вашей библиотеке.</p>
+        <label class="switch-row settings-switch">
+          <span class="switch-label">Найти сведения в каталогах</span>
+          <span class="switch"><input type="checkbox" id="uploadRecognize" /><span class="switch-track" aria-hidden="true"></span></span>
+        </label>
+        <p class="settings-hint">Для поиска название и автор будут отправлены во внешние каталоги.</p>
         <div class="upload-actions">
           <button type="button" id="btnUploadCancel" class="btn-secondary">Отмена</button>
           <button type="button" id="btnUploadSubmit" class="btn-primary" disabled>Загрузить</button>
@@ -736,6 +772,23 @@
       </div>
     </div>
   </div>
+  <dialog id="catalogDialog" class="catalog-dialog" aria-labelledby="catalogTitle">
+    <div class="catalog-dialog-head"><h2 id="catalogTitle">Распознавание книги</h2><button type="button" id="catalogClose" class="btn-icon" aria-label="Закрыть">×</button></div>
+    <p id="catalogStatus" class="settings-hint" role="status"></p>
+    <label class="detail-field"><span>Источник</span><select id="catalogCandidate" class="field-input"></select></label>
+    <button type="button" id="catalogFill" class="btn-secondary">Подставить данные источника</button>
+    <div class="catalog-form">
+      <label class="detail-field"><span>Название</span><input id="catalogTitleInput" class="field-input" maxlength="300" /></label>
+      <label class="detail-field"><span>Автор</span><input id="catalogAuthorInput" class="field-input" maxlength="200" /></label>
+      <label class="detail-field"><span>Тип</span><select id="catalogTypeInput" class="field-input">
+        <option value="unknown">Неизвестно</option><option value="original">Оригинал</option>
+        <option value="fanfic">Фанфик</option><option value="translation">Перевод</option>
+      </select></label>
+      <label class="detail-field"><span>Жанры через запятую</span><input id="catalogGenresInput" class="field-input" maxlength="800" /></label>
+      <label class="detail-field catalog-wide"><span>Описание</span><textarea id="catalogDescInput" class="field-input" rows="4" maxlength="2000"></textarea></label>
+    </div>
+    <div class="catalog-dialog-actions"><button type="button" id="catalogCancel" class="btn-secondary">Отмена</button><button type="button" id="catalogSave" class="btn-primary">Сохранить карточку</button></div>
+  </dialog>
   <div id="toastHost" aria-live="polite"></div>
   <script src="js/core.js"></script>
   <script src="js/tts.js"></script>
@@ -755,6 +808,7 @@
   <script src="js/quick-actions.js"></script>
   <script src="js/activity-tracker.js"></script>
   <script src="js/statistics.js"></script>
+  <script src="js/book-catalog.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
