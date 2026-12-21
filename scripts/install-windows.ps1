@@ -147,6 +147,63 @@ function Test-AlProject([string]$Dir) {
     catch { return $false }
 }
 
+function Update-AlProject([string]$Dir) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Dir '.git'))) { return }
+    $git = Find-AlCommand 'git'
+    if (-not $git) { Write-Warning 'Git не найден. Проверка обновлений пропущена.'; return }
+    $branch = & $git -C $Dir symbolic-ref --quiet --short HEAD
+    if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') {
+        Write-Host '  Проверка обновлений пропущена: текущая ветка не main.'
+        return
+    }
+    $oldPrompt = $env:GIT_TERMINAL_PROMPT
+    try {
+        $env:GIT_TERMINAL_PROMPT = '0'
+        Write-Host '  Проверка версии в Git…'
+        try {
+            & $git -C $Dir fetch --quiet --no-tags origin main
+            $fetchOk = $LASTEXITCODE -eq 0
+        } catch { $fetchOk = $false }
+        if (-not $fetchOk) { Write-Warning 'Не удалось проверить обновления. Установка продолжится с текущей версией.'; return }
+        $commit = (& $git -C $Dir rev-parse FETCH_HEAD).Trim()
+        $localFile = Join-Path $Dir 'version'
+        $localVersion = if (Test-Path -LiteralPath $localFile) {
+            (Get-Content -LiteralPath $localFile -Raw).Trim()
+        } else {
+            (Get-Content -LiteralPath (Join-Path $Dir 'package.json') -Raw | ConvertFrom-Json).version
+        }
+        $hasVersion = & $git -C $Dir ls-tree --name-only $commit -- version
+        $remoteVersion = if ($hasVersion -eq 'version') {
+            (& $git -C $Dir show ("${commit}:version") | Out-String).Trim()
+        } else {
+            ((& $git -C $Dir show ("${commit}:package.json") | Out-String) | ConvertFrom-Json).version
+        }
+        if ($localVersion -notmatch '^\d+\.\d+\.\d+$' -or $remoteVersion -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Warning 'Не удалось распознать номер версии.'; return
+        }
+        if ([version]$remoteVersion -le [version]$localVersion) {
+            Write-Host ('  Установлена версия ' + $localVersion + '. Обновление не требуется.')
+            return
+        }
+        Write-Host ('  Доступна версия ' + $remoteVersion + ' (установлена ' + $localVersion + ').')
+        if (-not $AlInteractive) { Write-Host '  Для обновления запустите установщик в интерактивном PowerShell.'; return }
+        $answer = Read-Host '  Обновить библиотеку? [д/Н]'
+        if ($answer -notmatch '^(д|да|y|yes)$') { Write-Host '  Обновление пропущено.'; return }
+        if (Test-Path -LiteralPath (Join-Path $Dir 'data/.instance.lock')) {
+            Write-Warning 'Остановите сервер перед обновлением и повторите установку.'; return
+        }
+        $changes = & $git -C $Dir status --porcelain --untracked-files=normal
+        if ($LASTEXITCODE -ne 0 -or $changes) {
+            Write-Warning 'Есть локальные изменения. Сохраните их в Git перед обновлением.'; return
+        }
+        & $git -C $Dir merge-base --is-ancestor HEAD $commit
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Невозможно обновить ветку без слияния. Обновите её вручную.'; return }
+        & $git -C $Dir merge --ff-only --no-overwrite-ignore $commit
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось обновить проект.' }
+        Write-Host ('  Обновлено до версии ' + $remoteVersion + '.')
+    } finally { $env:GIT_TERMINAL_PROMPT = $oldPrompt }
+}
+
 try {
     Write-Host ''
     Write-AlText '  ALEXANDRIA / LIB' 'Cyan'
@@ -195,7 +252,6 @@ try {
         $target = [IO.Path]::GetFullPath($target)
         if (Test-Path -LiteralPath (Join-Path $target '.git')) {
             if (-not (Test-AlProject $target)) { throw 'В целевой папке находится другой проект.' }
-            Invoke-AlTask $git @('-C', $target, 'pull', '--ff-only') ''
         } else {
             if (-not (Test-Path -LiteralPath $target)) {
                 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -211,6 +267,7 @@ try {
         Complete-AlStep ('Проект: ' + $root)
     }
 
+    Update-AlProject $root
     Start-AlStep 'Установка зависимостей Node.js'
     if (Test-Path -LiteralPath (Join-Path $root 'package-lock.json')) {
         Invoke-AlTask $npm @('ci', '--no-fund', '--no-audit') $root

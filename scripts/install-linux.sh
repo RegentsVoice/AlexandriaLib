@@ -165,7 +165,6 @@ prepare_project() {
   local target="$1"
   if [[ -e "$target/.git" ]]; then
     is_project "$target" || { printf 'В целевой папке другой проект.\n' >&2; return 1; }
-    git -C "$target" pull --ff-only
   else
     mkdir -p "$target"
     git -C "$target" init -b main
@@ -174,6 +173,49 @@ prepare_project() {
     git -C "$target" checkout --no-overwrite-ignore -B main --track origin/main
   fi
   is_project "$target"
+}
+
+update_project() {
+  local dir="$1" branch commit local_version remote_version has_version changes answer
+  [[ -e "$dir/.git" ]] || return 0
+  if ! have git; then printf '  Git не найден. Проверка обновлений пропущена.\n'; return 0; fi
+  branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD || true)"
+  if [[ "$branch" != main ]]; then printf '  Проверка пропущена: текущая ветка не main.\n'; return 0; fi
+  printf '  Проверка версии в Git…\n'
+  if ! GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch --quiet --no-tags origin main; then
+    printf '  Не удалось проверить обновления. Установка продолжится с текущей версией.\n' >&2
+    return 0
+  fi
+  commit="$(git -C "$dir" rev-parse FETCH_HEAD)" || return 1
+  if [[ -f "$dir/version" ]]; then local_version="$(tr -d '\r\n' < "$dir/version")"
+  else local_version="$(node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1],"utf8") && JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version)' "$dir/package.json")"; fi
+  has_version="$(git -C "$dir" ls-tree --name-only "$commit" -- version)"
+  if [[ "$has_version" == version ]]; then remote_version="$(git -C "$dir" show "$commit:version" | tr -d '\r\n')"
+  else remote_version="$(git -C "$dir" show "$commit:package.json" | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).version)')"; fi
+  if [[ ! "$local_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$remote_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf '  Не удалось распознать номер версии.\n' >&2; return 0
+  fi
+  if ! node -e 'const a=process.argv[1].split(".").map(BigInt), b=process.argv[2].split(".").map(BigInt); const i=a.findIndex((v,i)=>v!==b[i]); process.exit(i>=0 && b[i]>a[i] ? 0 : 1)' "$local_version" "$remote_version"; then
+    printf '  Установлена версия %s. Обновление не требуется.\n' "$local_version"; return 0
+  fi
+  printf '  Доступна версия %s (установлена %s).\n' "$remote_version" "$local_version"
+  if ! ( : </dev/tty ) 2>/dev/null; then
+    printf '  Для обновления запустите установщик в интерактивном терминале.\n'; return 0
+  fi
+  if ! read -r -p '  Обновить библиотеку? [д/Н] ' answer </dev/tty; then return 0; fi
+  case "${answer,,}" in д|да|y|yes) ;; *) printf '  Обновление пропущено.\n'; return 0 ;; esac
+  if [[ -e "$dir/data/.instance.lock" ]]; then
+    printf '  Остановите сервер перед обновлением и повторите установку.\n' >&2; return 0
+  fi
+  changes="$(git -C "$dir" status --porcelain --untracked-files=normal)" || return 1
+  if [[ -n "$changes" ]]; then
+    printf '  Есть локальные изменения. Сохраните их в Git перед обновлением.\n' >&2; return 0
+  fi
+  if ! git -C "$dir" merge-base --is-ancestor HEAD "$commit"; then
+    printf '  Невозможно обновить ветку без слияния. Обновите её вручную.\n' >&2; return 0
+  fi
+  git -C "$dir" merge --ff-only --no-overwrite-ignore "$commit" || return 1
+  printf '  Обновлено до версии %s.\n' "$remote_version"
 }
 
 printf '\n%s  ALEXANDRIA / LIB%s\n  Установка · Linux\n  ~ Процент оценивается по времени\n' "$cyan" "$reset"
@@ -211,6 +253,7 @@ if [[ -z "$root" ]]; then
 fi
 complete_step "Проект: $root"
 cd "$root"
+update_project "$root"
 
 start_step
 if [[ -f package-lock.json ]]; then task npm ci --no-fund --no-audit

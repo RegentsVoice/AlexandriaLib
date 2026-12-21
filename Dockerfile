@@ -24,7 +24,7 @@ COPY routes ./routes
 COPY public ./public
 COPY scripts/docker-start.js ./scripts/docker-start.js
 COPY scripts/maintenance.js ./scripts/maintenance.js
-COPY auth.js db.js server.js ./
+COPY auth.js db.js server.js version ./
 
 RUN python3 -m venv /app/python/.venv \
     && /app/python/.venv/bin/pip install --no-cache-dir --upgrade pip \
