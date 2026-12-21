@@ -1,9 +1,9 @@
-const CACHE = "al-static-v58";
+const CACHE = "al-static-v59";
 const ASSETS = [
   "/", "/index.html", "/style.css", "/modern.css", "/mobile.css", "/book-detail.css", "/pronunciation.css", "/app.js",
   "/js/core.js", "/js/tts.js", "/js/reader-text.js", "/js/reader-loader.js", "/js/library.js",
   "/js/bookmark-style.js", "/js/bookmark-picker.js", "/js/reader.js", "/js/reader-sync.js", "/js/reader-notes.js", "/js/pronunciation.js", "/js/shared-pronunciations.js", "/js/settings-profile.js", "/js/settings.js", "/js/quick-actions.js", "/js/project-update.js", "/logo.png", "/favicon.png",
-  "/manifest.webmanifest", "/statistics.css", "/js/activity-tracker.js", "/js/statistics.js", "/book-catalog.css", "/js/book-catalog.js"
+  "/achievements.css", "/js/achievements.js", "/manifest.webmanifest", "/statistics.css", "/js/activity-tracker.js", "/js/statistics.js", "/book-catalog.css", "/js/book-catalog.js"
 ];
 
 self.addEventListener("install", (event) => {

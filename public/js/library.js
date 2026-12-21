@@ -467,6 +467,7 @@ async function saveDetailBook() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (status === "finished" && typeof Achievements !== "undefined") Achievements.check(true);
     let coverError = "";
     try { await BookCatalog.applyPendingCover(detailBookId); }
     catch (err) { coverError = err.message || "Не удалось сохранить обложку"; }

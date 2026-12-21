@@ -35,6 +35,7 @@ const StatsTracker = (() => {
       if (response.ok || response.status === 404) {
         const sent = new Set(part.map(i => i.id));
         store(userId, queue(userId).filter(i => !sent.has(i.id)));
+        if (typeof Achievements !== "undefined") Achievements.check();
       }
     } catch (_) {
     } finally { sending = false; }

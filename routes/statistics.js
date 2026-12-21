@@ -4,6 +4,35 @@ const { goals, saveGoals, statistics } = require("../lib/reading-stats");
 
 function registerStatisticsRoutes(app) {
   const userDb = req => db.getUserDb(db.findUserById(req.user.id).dbName);
+  const { evaluate, recordEvent, claimNotifications } = require("../lib/achievements");
+  const { getChaptersPath } = require("../lib/books");
+  const achievementList = (store, zone) => evaluate(store, id => db.getBookById(id), id => getChaptersPath(id, false), zone);
+  const zoneFrom = value => {
+    const zone = typeof value === "string" ? value.slice(0, 80) : "UTC";
+    try { new Intl.DateTimeFormat("en", { timeZone: zone }); return zone; } catch { return "UTC"; }
+  };
+  app.get("/api/achievements", requireAuth, async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json(await achievementList(userDb(req), zoneFrom(req.query.timezone)));
+    } catch { res.status(500).json({ error: "Не удалось загрузить достижения." }); }
+  });
+  app.post("/api/achievements/check", requireAuth, async (req, res) => {
+    try {
+      const events = req.body?.events || [], store = userDb(req), now = Date.now();
+      if (!Array.isArray(events) || events.length > 100) return res.status(400).json({ error: "Некорректные события." });
+      for (const e of events) {
+        if (!e || !/^[a-f0-9-]{32,36}$/i.test(e.id || "") || !["open", "audio_start"].includes(e.kind) ||
+            typeof e.bookId !== "string" || !Number.isSafeInteger(e.at) || e.at < now - 30 * 86400000 || e.at > now + 120000) continue;
+        const book = db.getBookById(e.bookId);
+        if (book && canSeeBook(book, req.user)) recordEvent(store, { ...e, timezone: zoneFrom(e.timezone) }, book);
+      }
+      const list = await achievementList(store, zoneFrom(req.body?.timezone));
+      const ids = new Set(claimNotifications(store));
+      res.setHeader("Cache-Control", "private, no-store");
+      res.json({ notifications: list.filter(a => ids.has(a.id) && a.earned) });
+    } catch { res.status(500).json({ error: "Не удалось проверить достижения." }); }
+  });
   app.post("/api/stats/activity", requireAuth, (req, res) => {
     const items = req.body?.items;
     if (!Array.isArray(items) || items.length > 100) return res.status(400).json({ error: "Некорректная история." });

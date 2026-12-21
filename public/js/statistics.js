@@ -4,6 +4,7 @@ const ReadingStats = (() => {
   const tabs = [...overlay.querySelectorAll("[data-stats-tab]")];
   const body = overlay.querySelector(".stats-body");
   let tab = "overview";
+  let achievementData = null, achievementError = false, achievementRequest = 0;
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const num = n => new Intl.NumberFormat("ru-RU").format(Math.round(n || 0));
   const esc = escapeHtml;
@@ -28,13 +29,13 @@ const ReadingStats = (() => {
     opener?.focus();
     StatsTracker.sample();
   }
-  async function open(bookId = "") {
+  async function open(bookId = "", initialTab = "overview") {
     if (!currentUser) return;
     opener = document.activeElement;
     await StatsTracker.flush();
     year = currentYear; book = bookId || ""; chosenDay = "";
-    all = null; data = null;
-    selectTab("overview");
+    all = null; data = null; achievementData = null; achievementError = false;
+    selectTab(initialTab);
     $("#statsTitle").textContent = "Статистика · " + currentUser.username;
     overlay.classList.remove("hidden");
     StatsTracker.sample();
@@ -53,8 +54,40 @@ const ReadingStats = (() => {
     content.setAttribute("aria-labelledby", active.id);
     $("#statsExport").classList.toggle("hidden", tab !== "overview");
     body.scrollTop = 0;
+    if (next === "achievements") loadAchievements();
     if (data) render();
     if (focus) active.focus();
+  }
+  async function loadAchievements() {
+    const token = ++achievementRequest;
+    achievementError = false;
+    try {
+      const result = await api("/api/achievements?timezone=" + encodeURIComponent(tz));
+      if (token !== achievementRequest) return;
+      achievementData = result;
+    } catch {
+      if (token !== achievementRequest) return;
+      achievementError = true;
+    }
+    if (tab === "achievements" && data) render();
+  }
+  function achievementCards() {
+    if (achievementError) return '<p class="stats-muted">Не удалось загрузить достижения.</p><button type="button" class="btn-secondary" data-achievements-retry>Повторить</button>';
+    if (!achievementData) return '<p class="stats-muted">Загрузка достижений…</p>';
+    const card = a => {
+      if (a.hidden && !a.earned) return '<article class="achievement-card is-secret"><span class="achievement-medal">?</span><div><strong>Скрытое достижение</strong><p>Условие откроется после получения.</p></div></article>';
+      const date = a.earnedAt ? new Date(a.earnedAt).toLocaleDateString("ru-RU") : "";
+      return '<article class="achievement-card ' + (a.earned ? "is-earned" : "") + '"><span class="achievement-medal">' + esc(a.icon) +
+        '</span><div class="achievement-card-info"><strong>' + esc(a.title) + '</strong><p>' + esc(a.description) + '</p>' +
+        (a.earned ? '<small>Получено · ' + date + '</small>' :
+          '<div class="achievement-progress"><i style="width:' + Math.min(100, a.progress / a.target * 100) + '%"></i></div><small>' + num(a.progress) + ' / ' + num(a.target) + '</small>') +
+        '</div></article>';
+    };
+    const earned = achievementData.filter(a => a.earned).sort((a, b) => b.earnedAt - a.earnedAt);
+    const locked = achievementData.filter(a => !a.earned);
+    return section("Получено · " + earned.length + " / " + achievementData.length,
+      '<div class="achievement-grid">' + (earned.map(card).join("") || '<p class="stats-muted">Пока нет полученных достижений.</p>') + '</div>') +
+      section("Доступные достижения", '<div class="achievement-grid">' + locked.map(card).join("") + '</div>');
   }
   function filters() {
     const years = [...new Set([currentYear, ...(all?.years || [])])].sort().reverse();
@@ -163,12 +196,6 @@ const ReadingStats = (() => {
       progress("Эта неделя", weekDays, g.weeklyDays, "дн.") +
       progress("Книги в этом году", yearCompleted, g.yearlyBooks, "кн.") +
       progress("Слова в этом году", yearWords, g.yearlyWords, "сл.");
-    const achievements = [
-      ["Первая книга", all.finishedBooks >= 1], ["Неделя подряд", all.bestStreak >= 7],
-      ["10 книг", all.finishedBooks >= 10], ["10 часов аудио", all.totals.audioMs >= 36000000],
-      ["Миллион слов", all.totals.words >= 1000000],
-      ["Ночной читатель", all.heat.some(r => r.slice(0, 5).some(Boolean))]
-    ].map(([label, ok]) => '<div class="stats-achievement ' + (ok ? "earned" : "") + '"><b>' + (ok ? "✓" : "○") + '</b>' + label + '</div>').join("");
     const bookRows = data.books.map(b => '<button type="button" class="stats-book-row" data-book="' + esc(b.id) +
       '"><span><strong>' + esc(b.title) + '</strong><small>' + esc(b.author) + '</small></span><span>' + time(b.totalMs) + ' ›</span></button>').join("");
     const voices = data.voices.map(v => '<div class="stats-list-row"><strong>' + esc(v.voice) + '</strong><span>' +
@@ -190,7 +217,7 @@ const ReadingStats = (() => {
       content.innerHTML = section("Книги", bookRows || empty) +
         section("Голоса", voices || '<p class="stats-muted">Пока нет записей озвучки.</p>');
     } else if (tab === "achievements") {
-      content.innerHTML = section("Достижения за всё время", '<div class="stats-achievements">' + achievements + '</div>');
+      content.innerHTML = achievementCards();
     } else if (tab === "history") {
       content.innerHTML = section("История", '<div id="statsSessions">' + (sessions(data.sessions) || '<p class="stats-muted">Пока нет сеансов.</p>') +
         '</div><button type="button" id="statsMore" class="btn-secondary ' + (data.sessionCount > data.sessions.length ? "" : "hidden") + '">Ещё</button>');
@@ -256,6 +283,7 @@ const ReadingStats = (() => {
     if (day) showDay(day.dataset.day);
     if (b) { book = b.dataset.book; selectTab("overview"); load(); }
     if (e.target.closest("[data-retry]")) load(true);
+    if (e.target.closest("[data-achievements-retry]")) loadAchievements();
     const more = e.target.closest("#statsMore");
     if (more) {
       more.disabled = true;

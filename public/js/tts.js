@@ -760,6 +760,7 @@ function beginQueue(sentences) {
   } catch (_) {}
 
   ttsSentences = sentences;
+  if (typeof Achievements !== "undefined") Achievements.audioRequested();
   ttsStopped = false;
   ttsPos = 0;
   isSpeaking = false;

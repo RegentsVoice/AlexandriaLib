@@ -94,6 +94,15 @@ function initUserSchema(db) {
     CREATE TABLE IF NOT EXISTS reading_completions (
       book_id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS achievements (
+      id TEXT PRIMARY KEY, earned_at INTEGER NOT NULL, notified_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS achievement_events (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, book_id TEXT NOT NULL, at INTEGER NOT NULL, timezone TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS achievement_lengths (
+      book_id TEXT PRIMARY KEY, words INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS reading_goals (
       id INTEGER PRIMARY KEY CHECK (id = 1), settings TEXT NOT NULL
     );

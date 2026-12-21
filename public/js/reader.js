@@ -583,7 +583,10 @@ function saveProgress() {
       book.chapterIndex = body.chapterIndex;
       book.charOffset = body.charOffset;
       book.progress = body.progress;
-      if (body.progress === 100) book.status = "finished";
+      if (body.progress === 100 && book.status !== "finished") {
+        book.status = "finished";
+        if (typeof Achievements !== "undefined") Achievements.check(true);
+      }
     } catch (error) {
       if (error.status === 409 && error.data?.position) ReaderSync.conflict(book, error.data.position);
       else if (currentBook === book && typeof showToast === "function") showToast("Не удалось сохранить позицию", "error");
@@ -627,6 +630,7 @@ async function openBook(id) {
     if (request !== readerOpenRequest) return;
   }
   currentBook = book;
+  if (typeof Achievements !== "undefined") Achievements.opened(book.id);
   loadReaderAnnotations(book);
   let resume = null;
   try {

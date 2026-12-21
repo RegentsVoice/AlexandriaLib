@@ -1,0 +1,76 @@
+.achievement-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
+  gap: 12px;
+}
+.achievement-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 15px;
+  background: var(--ui-soft);
+  color: var(--ui-ink);
+}
+.achievement-medal {
+  display: grid;
+  place-items: center;
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--ui-line);
+  border-radius: 13px;
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  font-size: 27px;
+  line-height: 1;
+}
+.achievement-card.is-earned .achievement-medal, .achievement-toast .achievement-medal {
+  background: var(--ui-accent);
+  color: var(--ui-panel);
+  border-color: var(--ui-accent);
+}
+.achievement-card.is-earned { background: var(--ui-panel); border-color: var(--ui-accent); }
+.achievement-card.is-secret { opacity: .8; }
+.achievement-card-info, .achievement-card > div { min-width: 0; flex: 1; }
+.achievement-card strong { display: block; font-size: 16px; }
+.achievement-card p { margin: 4px 0 8px; color: var(--ui-muted); font-size: 14px; line-height: 1.4; }
+.achievement-card small { color: var(--ui-muted); font-size: 12px; }
+.achievement-progress { height: 6px; border-radius: 8px; background: var(--ui-line); overflow: hidden; margin: 8px 0 3px; }
+.achievement-progress i { display: block; height: 100%; background: var(--ui-accent); border-radius: inherit; }
+#achievementNotifications {
+  position: fixed;
+  z-index: 3000;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.achievement-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 16px;
+  background: var(--ui-panel);
+  color: var(--ui-ink);
+  box-shadow: var(--ui-shadow);
+}
+.achievement-toast .achievement-medal { flex-basis: 44px; width: 44px; height: 44px; font-size: 23px; }
+.achievement-toast-link, .achievement-toast-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.achievement-toast-link { display: grid; gap: 3px; text-align: left; flex: 1; min-width: 0; padding: 0; }
+.achievement-toast-link small { color: var(--ui-muted); }
+.achievement-toast-close { align-self: flex-start; font-size: 20px; padding: 2px 6px; }
+.achievement-toast-link:focus-visible, .achievement-toast-close:focus-visible { outline: 2px solid var(--ui-accent); border-radius: 5px; }
