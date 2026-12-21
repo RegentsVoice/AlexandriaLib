@@ -16,6 +16,7 @@ const db = require("./db");
 const { BOOKS_DIR, PUBLIC_DIR, NODE_PORT, PYTHON_PORT } = require("./lib/config");
 const { log, ensureDir } = require("./lib/utils");
 const { consoleUI } = require("./lib/console-ui");
+const { openBrowser } = require("./lib/open-browser");
 const {
   needsSetup,
   ensureVenv,
@@ -67,9 +68,11 @@ function startExpress() {
 
   const cfg = getAccessConfig();
   const host = process.env.HOST || "0.0.0.0";
-  app.listen(NODE_PORT, host, () => {
+  const server = app.listen(NODE_PORT, host, () => {
+    const url = "http://127.0.0.1:" + server.address().port;
     consoleUI.ok("Библиотека запущена");
-    consoleUI.info("Адрес  http://127.0.0.1:" + NODE_PORT);
+    consoleUI.info("Адрес  " + url);
+    if (process.argv.includes("--open-browser")) openBrowser(url);
     consoleUI.info("Доступ  " + (cfg.localhostOnly ? "только локально" : "по сети"));
   });
 }
