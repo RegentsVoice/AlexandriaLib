@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 const path = require("path");
-const { acquireInstanceLock } = require("./lib/instance-lock");
-acquireInstanceLock(__dirname);
+const { acquireInstanceLock, watchServerStop } = require("./lib/instance-lock");
+const releaseInstance = acquireInstanceLock(__dirname, "server");
 const express = require("express");
 const { createRequestSecurity } = require("./lib/request-security");
 const {
@@ -32,10 +32,23 @@ const { registerBookRoutes } = require("./routes/books");
 const { registerTtsRoutes, checkLocalTts } = require("./routes/tts");
 const { registerPronunciationRoutes } = require("./lib/pronunciations");
 
+let httpServer;
+let shuttingDown = false;
+let stopWatching;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopWatching?.();
   const pythonProcess = getPythonProcess();
   if (pythonProcess) try { pythonProcess.kill("SIGTERM"); } catch (_) {}
-  process.exit(0);
+  const finish = () => {
+    try { db.closeAll(); } catch (_) {}
+    releaseInstance();
+    process.exit(0);
+  };
+  if (!httpServer) return finish();
+  const deadline = setTimeout(finish, 5000);
+  httpServer.close(() => { clearTimeout(deadline); finish(); });
 }
 
 function startExpress() {
@@ -78,7 +91,7 @@ function startExpress() {
 
   const cfg = getAccessConfig();
   const host = process.env.HOST || "0.0.0.0";
-  const server = app.listen(NODE_PORT, host, () => {
+  const server = httpServer = app.listen(NODE_PORT, host, () => {
     const url = "http://127.0.0.1:" + server.address().port;
     consoleUI.ok("Библиотека запущена");
     consoleUI.info("Адрес  " + url);
@@ -127,9 +140,11 @@ async function main() {
     consoleUI.info("Для восстановления моделей выполните npm run setup");
   }
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 }
+
+stopWatching = watchServerStop(__dirname, releaseInstance.owner, shutdown);
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
 
 main().catch((err) => {
   console.error(err);

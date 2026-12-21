@@ -5,7 +5,7 @@
 <h1 align="center">AlexandriaLib</h1>
 
 <p align="center">
-  <a href="version"><img src="https://img.shields.io/badge/version-3.4.0-168a91" alt="Версия 3.4.0" /></a>
+  <a href="version"><img src="https://img.shields.io/badge/version-3.4.1-168a91" alt="Версия 3.4.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="Лицензия AGPL-3.0" /></a>
 </p>
 
@@ -53,7 +53,7 @@ npm start
 
 ## Обновление
 
-В Windows запустите `Update.bat` из папки проекта. В Linux выполните `bash update.sh`. Можно также использовать `npm run update`. Перед обновлением из терминала остановите сервер.
+В Windows запустите `Update.bat` из папки проекта. В Linux выполните `bash update.sh`. Можно также использовать `npm run update`. Если сервер запущен, обновление предложит остановить его и запустить снова. Для автоматического запуска без вопросов используйте `node scripts/update.js --apply --stop-server`. Серверы старых версий могут требовать ручной остановки. Устаревшая блокировка после аварийного завершения удаляется автоматически, если процесс уже не существует.
 
 Администратор может проверить и запустить обновление в настройках «Сервер». Сервер остановится на время установки и затем запустится снова. Журнал находится в `data/update.log`.
 

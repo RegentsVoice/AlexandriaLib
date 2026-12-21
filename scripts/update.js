@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { root, checkUpdate, applyUpdate, writeStatus } = require("../lib/project-update");
-const { acquireInstanceLock } = require("../lib/instance-lock");
+const { acquireInstanceLock, readInstanceLock, isProcessAlive, requestServerStop } = require("../lib/instance-lock");
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -58,18 +58,43 @@ async function main() {
       let answer;
       try { answer = await readline.question("Обновить проект? [д/Н] "); }
       finally { readline.close(); }
-      if (/^(д|да|y|yes)$/i.test(answer.trim())) await runApply();
+      if (/^(д|да|y|yes)$/i.test(answer.trim())) await runApply(true);
     }
     return;
   }
   if (mode !== "--apply") throw new Error("Использование: node scripts/update.js [--check|--apply]");
-  await runApply();
+  await runApply(false, process.argv.includes("--stop-server"));
 }
 
-async function runApply() {
-  const release = acquireInstanceLock(root);
-  try { console.log(await applyUpdate()); }
-  finally { release(); }
+async function runApply(interactive = false, stopRequested = false) {
+  const owner = readInstanceLock(root);
+  let stopped = false;
+  if (owner && isProcessAlive(owner.pid)) {
+    if (owner.role !== "server") throw new Error(
+      "Хранилище занято процессом PID " + owner.pid +
+      ". Остановите старый сервер или команду обслуживания и повторите обновление."
+    );
+    if (interactive && process.stdin.isTTY) {
+      const readline = require("node:readline/promises").createInterface({
+        input: process.stdin, output: process.stdout,
+      });
+      try {
+        const answer = await readline.question("Остановить сервер на время обновления и запустить снова? [д/Н] ");
+        stopRequested = /^(д|да|y|yes)$/i.test(answer.trim());
+      } finally { readline.close(); }
+    }
+    if (!stopRequested) throw new Error("Сервер работает. Остановите его или используйте --apply --stop-server.");
+    requestServerStop(root, owner);
+    await waitForExit(owner.pid);
+    stopped = true;
+  }
+  try {
+    const release = acquireInstanceLock(root);
+    try { console.log(await applyUpdate()); }
+    finally { release(); }
+  } finally {
+    if (stopped) restartServer();
+  }
 }
 
 main().catch(error => {
