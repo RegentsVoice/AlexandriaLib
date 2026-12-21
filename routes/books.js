@@ -16,7 +16,7 @@ const { removeGeneratedTitles } = require("../lib/parsers");
 const { findDuplicate } = require("../lib/book-duplicates");
 const { validReadingPosition } = require("../lib/reading-position");
 const { recordCompletion } = require("../lib/reading-stats");
-const { fileMetadata, validateCatalog, recognize } = require("../lib/book-catalog");
+const { fileMetadata, validateCatalog, recognize, catalogCover } = require("../lib/book-catalog");
 const { ensureChapterStore, readChapter } = require("../lib/chapter-store");
 const { searchChapters } = require("../lib/chapter-search");
 const {
@@ -492,12 +492,23 @@ function registerBookRoutes(app) {
 
 
 
+  app.get("/api/catalog/cover", requireAuth, async (req, res) => {
+    try {
+      const { type, data } = await catalogCover(req.query.source, req.query.ref);
+      res.setHeader("Cache-Control", "private, max-age=86400");
+      res.type(type).send(data);
+    } catch { res.status(404).end(); }
+  });
+
   app.post("/api/books/:id/recognize", requireAuth, async (req, res) => {
     try {
       const book = db.getBookById(req.params.id);
       if (!book || !canEditBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
       res.setHeader("Cache-Control", "private, no-store");
-      res.json(await recognize(book, getBookPath(book)));
+      const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 300) : book.title;
+      const author = typeof req.body?.author === "string" ? req.body.author.trim().slice(0, 200) : book.author;
+      if (!title) return res.status(400).json({ error: "Укажите название книги" });
+      res.json(await recognize({ ...book, title, author }, getBookPath(book)));
     } catch { res.status(500).json({ error: "Не удалось распознать книгу." }); }
   });
 

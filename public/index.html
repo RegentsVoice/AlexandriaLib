@@ -310,7 +310,6 @@
               <button id="btnDetailRead" class="btn-secondary">Читать</button>
               <button type="button" id="btnDetailEdit" class="btn-secondary">Редактировать</button>
               <button type="button" id="btnDetailStats" class="btn-secondary">Статистика</button>
-              <button type="button" id="btnDetailRecognize" class="btn-secondary">Распознать</button>
             </div>
           </div>
           <div class="detail-editor hidden">
@@ -362,6 +361,7 @@
             </select>
           </label>
           <div class="detail-editor-actions">
+            <button type="button" id="btnDetailRecognize" class="btn-secondary">Распознать книгу</button>
             <button type="button" id="btnDetailSave" class="btn-primary">Сохранить</button>
             <button type="button" id="btnDetailCancel" class="btn-secondary">Отмена</button>
           </div>
@@ -751,14 +751,14 @@
     <div class="stats-panel">
       <header class="stats-header">
         <div><p class="stats-eyebrow">Профиль читателя</p><h2 id="statsTitle">Статистика</h2></div>
-        <button type="button" id="statsClose" class="stats-close" aria-label="Закрыть">×</button>
-      </header>
-      <div class="stats-toolbar">
         <div class="stats-filters">
           <label>Период <select id="statsYear"></select></label>
           <label>Книга <select id="statsBook"></select></label>
           <button type="button" id="statsExport" class="btn-secondary">Сохранить итоги</button>
         </div>
+        <button type="button" id="statsClose" class="stats-close" aria-label="Закрыть">×</button>
+      </header>
+      <div class="stats-toolbar">
         <nav class="stats-tabs" role="tablist" aria-label="Разделы статистики">
           <button type="button" role="tab" id="statsTabOverview" data-stats-tab="overview" aria-controls="statsContent">Обзор</button>
           <button type="button" role="tab" id="statsTabCalendar" data-stats-tab="calendar" aria-controls="statsContent">Календарь</button>
@@ -773,19 +773,33 @@
     </div>
   </div>
   <dialog id="catalogDialog" class="catalog-dialog" aria-labelledby="catalogTitle">
-    <div class="catalog-dialog-head"><h2 id="catalogTitle">Распознавание книги</h2><button type="button" id="catalogClose" class="btn-icon" aria-label="Закрыть">×</button></div>
-    <p id="catalogStatus" class="settings-hint" role="status"></p>
-    <label class="detail-field"><span>Источник</span><select id="catalogCandidate" class="field-input"></select></label>
-    <button type="button" id="catalogFill" class="btn-secondary">Подставить данные источника</button>
-    <div class="catalog-form">
-      <label class="detail-field"><span>Название</span><input id="catalogTitleInput" class="field-input" maxlength="300" /></label>
-      <label class="detail-field"><span>Автор</span><input id="catalogAuthorInput" class="field-input" maxlength="200" /></label>
-      <label class="detail-field"><span>Тип</span><select id="catalogTypeInput" class="field-input">
-        <option value="unknown">Неизвестно</option><option value="original">Оригинал</option>
-        <option value="fanfic">Фанфик</option><option value="translation">Перевод</option>
-      </select></label>
-      <label class="detail-field"><span>Жанры через запятую</span><input id="catalogGenresInput" class="field-input" maxlength="800" /></label>
-      <label class="detail-field catalog-wide"><span>Описание</span><textarea id="catalogDescInput" class="field-input" rows="4" maxlength="2000"></textarea></label>
+    <div class="catalog-dialog-head">
+      <div><h2 id="catalogTitle">Распознать книгу</h2><p id="catalogBookName" class="catalog-book-name"></p></div>
+      <button type="button" id="catalogClose" class="btn-icon" aria-label="Закрыть">×</button>
+    </div>
+    <div class="catalog-scroll">
+      <p class="catalog-intro">Найдите сведения о книге в каталогах, выберите подходящий вариант и проверьте данные перед сохранением.</p>
+      <section aria-labelledby="catalogResultsTitle" class="catalog-results">
+        <h3 id="catalogResultsTitle">Варианты из каталогов</h3>
+        <p id="catalogStatus" class="catalog-status" role="status"></p>
+        <div id="catalogCandidates" class="catalog-candidates"></div>
+        <button type="button" id="catalogReviewJump" class="btn-secondary hidden">К полям карточки ↓</button>
+      </section>
+      <section class="catalog-review" aria-labelledby="catalogReviewTitle">
+        <h3 id="catalogReviewTitle">Данные карточки</h3>
+        <p class="catalog-intro">Выбор варианта подставит доступные сведения в поля ниже. Их можно исправить вручную.</p>
+        <div class="catalog-form">
+          <label class="detail-field"><span>Название</span><input id="catalogTitleInput" class="field-input" maxlength="300" /></label>
+          <label class="detail-field"><span>Автор</span><input id="catalogAuthorInput" class="field-input" maxlength="200" /></label>
+          <label class="detail-field"><span>Тип</span><select id="catalogTypeInput" class="field-input">
+            <option value="unknown">Неизвестно</option><option value="original">Оригинал</option>
+            <option value="fanfic">Фанфик</option><option value="translation">Перевод</option>
+          </select></label>
+          <label class="detail-field"><span>Жанры через запятую</span><input id="catalogGenresInput" class="field-input" maxlength="800" /></label>
+          <label class="detail-field catalog-wide"><span>Описание</span><textarea id="catalogDescInput" class="field-input" rows="4" maxlength="2000"></textarea></label>
+        </div>
+        <label id="catalogCoverChoice" class="catalog-cover-choice hidden"><input type="checkbox" id="catalogUseCover" /> Использовать обложку выбранного варианта</label>
+      </section>
     </div>
     <div class="catalog-dialog-actions"><button type="button" id="catalogCancel" class="btn-secondary">Отмена</button><button type="button" id="catalogSave" class="btn-primary">Сохранить карточку</button></div>
   </dialog>

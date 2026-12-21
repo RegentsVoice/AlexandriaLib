@@ -467,8 +467,12 @@ async function saveDetailBook() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    let coverError = "";
+    try { await BookCatalog.applyPendingCover(detailBookId); }
+    catch (err) { coverError = err.message || "Не удалось сохранить обложку"; }
     await loadBooks();
-    showToast("Карточка сохранена", "ok", 2200);
+    if (coverError) showToast("Карточка сохранена. " + coverError, "error");
+    else showToast("Карточка сохранена", "ok", 2200);
     return true;
   } catch (err) {
     showToast(err.message || "Ошибка сохранения", "error");
