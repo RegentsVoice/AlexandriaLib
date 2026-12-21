@@ -15,6 +15,7 @@ const { log, exists, ensureDir, decodeOriginalName } = require("../lib/utils");
 const { removeGeneratedTitles } = require("../lib/parsers");
 const { findDuplicate } = require("../lib/book-duplicates");
 const { validReadingPosition } = require("../lib/reading-position");
+const { recordCompletion } = require("../lib/reading-stats");
 const { ensureChapterStore, readChapter } = require("../lib/chapter-store");
 const { searchChapters } = require("../lib/chapter-search");
 const {
@@ -519,6 +520,7 @@ function registerBookRoutes(app) {
       const fullUser = db.findUserById(req.user.id);
       if (status != null && ["queue", "reading", "finished"].includes(status)) {
         const st = db.getUserBookState(fullUser, book.id);
+        if (status === "finished" && st.status !== "finished") recordCompletion(db.getUserDb(fullUser.dbName), book);
         st.status = status;
         db.setUserBookState(fullUser, book.id, st);
       }
@@ -531,11 +533,20 @@ function registerBookRoutes(app) {
         year: updated.year || null,
         description: updated.description || "",
         status: st.status || "queue",
+        positionVersion: st.positionVersion || 0,
         isPrivate: !!updated.isPrivate,
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
+  });
+
+  app.get("/api/books/:id/position", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
+    const st = db.getUserBookState(db.findUserById(req.user.id), book.id);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ chapterIndex: st.chapterIndex, charOffset: st.charOffset, progress: st.progress, positionVersion: st.positionVersion || 0 });
   });
 
   app.put("/api/books/:id/progress", requireAuth, async (req, res) => {
@@ -544,18 +555,26 @@ function registerBookRoutes(app) {
       if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
       const fullUser = db.findUserById(req.user.id);
       const st = db.getUserBookState(fullUser, book.id);
-      const { chapterIndex, charOffset, progress, lastTts } = req.body || {};
+      const { chapterIndex, charOffset, progress, lastTts, positionVersion } = req.body || {};
+      if (!Number.isSafeInteger(positionVersion) || positionVersion !== (st.positionVersion || 0)) {
+        return res.status(409).json({ error: "Позиция изменена на другом устройстве", position: {
+          chapterIndex: st.chapterIndex, charOffset: st.charOffset, progress: st.progress, positionVersion: st.positionVersion || 0
+        } });
+      }
       if (!validReadingPosition(req.body, book.chaptersCount))
         return res.status(400).json({ error: "Неверная позиция чтения" });
       if (typeof chapterIndex === "number") st.chapterIndex = chapterIndex;
       if (typeof charOffset === "number") st.charOffset = charOffset;
       if (typeof progress === "number") st.progress = Math.min(100, Math.max(0, progress));
       if (Object.prototype.hasOwnProperty.call(req.body || {}, "lastTts")) st.lastTts = lastTts;
+      const wasFinished = st.status === "finished";
       if (st.progress >= 100) st.status = "finished";
       else if (st.progress > 0 && st.status !== "finished") st.status = "reading";
       else if (!st.status) st.status = "queue";
       db.setUserBookState(fullUser, book.id, st);
-      res.json({ ok: true, status: st.status, progress: st.progress });
+      if (!wasFinished && st.status === "finished") recordCompletion(db.getUserDb(fullUser.dbName), book);
+      const saved = db.getUserBookState(fullUser, book.id);
+      res.json({ ok: true, status: st.status, progress: st.progress, positionVersion: saved.positionVersion });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

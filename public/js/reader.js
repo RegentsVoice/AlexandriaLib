@@ -475,6 +475,7 @@ function scrollToChapter(ch) { readerGoTo(ch, 0); }
 function restoreReadingView() { clearHighlight(); }
 
 function updatePageIndicator() {
+  if (typeof StatsTracker !== "undefined") StatsTracker.sample();
   if (!currentBook) return;
   const chapters = currentBook.chapters || [];
   const visibleEnd = readerMode() === "scroll" ? readerState.offset
@@ -549,7 +550,7 @@ function writeReaderCheckpoint() {
   const completed = readerCompletedPosition();
   const ch = completed?.chapterIndex ?? readerState.chapter;
   const offset = completed?.charOffset ?? readerState.offset;
-  const body = { chapterIndex: ch, charOffset: offset,
+  const body = { chapterIndex: ch, charOffset: offset, positionVersion: ReaderSync.state(currentBook).version,
     progress: completed ? 100 : Math.floor(ReaderText.progression(currentBook.chapters, ch, offset) * 100),
     lastTts: currentBook.lastTts || null };
   const value = JSON.stringify(body);
@@ -564,24 +565,28 @@ function clearReaderCheckpoint(checkpoint) {
 }
 function saveProgress() {
   clearTimeout(readerState.timer);
-  if (!currentBook) return Promise.resolve();
-  const id = currentBook.id;
+  const book = currentBook;
+  if (!book) return Promise.resolve();
+  const sync = ReaderSync.state(book);
   const checkpoint = writeReaderCheckpoint();
-  if (!checkpoint) return Promise.resolve();
-  const body = checkpoint.body;
+  if (!checkpoint || sync.conflict) return Promise.resolve();
+  const generation = sync.generation;
   readerState.saveChain = readerState.saveChain.catch(() => {}).then(async () => {
+    if (sync.conflict || sync.generation !== generation) return;
+    const body = { ...checkpoint.body, positionVersion: sync.version };
     try {
-      await api("/api/books/" + id + "/progress", { method: "PUT", body: JSON.stringify(body) });
+      const result = await api("/api/books/" + encodeURIComponent(book.id) + "/progress", {
+        method: "PUT", body: JSON.stringify(body)
+      });
+      ReaderSync.accept(book, result.positionVersion);
       clearReaderCheckpoint(checkpoint);
-      if (currentBook?.id === id && ((readerState.chapter === body.chapterIndex && readerState.offset === body.charOffset) ||
-          (body.progress === 100 && readerCompletedPosition()))) {
-        currentBook.chapterIndex = body.chapterIndex;
-        currentBook.charOffset = body.charOffset;
-        currentBook.progress = body.progress;
-        if (body.progress === 100) currentBook.status = "finished";
-      }
-    } catch (err) {
-      if (typeof showToast === "function") showToast("Не удалось сохранить позицию", "error");
+      book.chapterIndex = body.chapterIndex;
+      book.charOffset = body.charOffset;
+      book.progress = body.progress;
+      if (body.progress === 100) book.status = "finished";
+    } catch (error) {
+      if (error.status === 409 && error.data?.position) ReaderSync.conflict(book, error.data.position);
+      else if (currentBook === book && typeof showToast === "function") showToast("Не удалось сохранить позицию", "error");
     }
   });
   return readerState.saveChain;
@@ -594,7 +599,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", () => {
   if (!currentBook || $("#readerView").classList.contains("hidden")) return;
   const checkpoint = writeReaderCheckpoint();
-  if (!checkpoint) return;
+  if (!checkpoint || ReaderSync.state(currentBook).conflict) return;
   fetch("/api/books/" + currentBook.id + "/progress", {
     method: "PUT", credentials: "same-origin", keepalive: true,
     headers: { "Content-Type": "application/json" }, body: checkpoint.value
@@ -611,9 +616,10 @@ async function openBook(id) {
   if (request !== readerOpenRequest) return;
   if (book.status !== "reading") {
     try {
-      await api("/api/books/" + encodeURIComponent(id), {
+      const result = await api("/api/books/" + encodeURIComponent(id), {
         method: "PATCH", body: JSON.stringify({ status: "reading" })
       });
+      book.positionVersion = result.positionVersion || 0;
       book.status = "reading";
     } catch (error) {
       showToast(error.message || "Не удалось обновить статус чтения", "error");

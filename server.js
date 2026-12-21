@@ -27,6 +27,7 @@ const {
   getPythonProcess,
 } = require("./lib/setup");
 const { registerUpdateRoutes } = require("./routes/update");
+const { registerStatisticsRoutes } = require("./routes/statistics");
 const { registerBookRoutes } = require("./routes/books");
 const { registerTtsRoutes, checkLocalTts } = require("./routes/tts");
 const { registerPronunciationRoutes } = require("./lib/pronunciations");
@@ -46,6 +47,7 @@ function startExpress() {
   registerAuthRoutes(app);
   registerAdminRoutes(app);
   registerUpdateRoutes(app, shutdown);
+  registerStatisticsRoutes(app);
 
   app.get("/api/health", async (req, res) => {
     const tts = await checkLocalTts();

@@ -26,6 +26,11 @@ function showLibraryView() {
 function updateUserBadge() {
   const badge = $("#userBadge");
   const logout = $("#btnLogout");
+  const readerBadge = $("#readerUserBadge");
+  if (readerBadge) {
+    readerBadge.textContent = currentUser?.username || "";
+    readerBadge.classList.toggle("hidden", !currentUser);
+  }
   if (!badge || !logout) return;
   if (currentUser) {
     badge.textContent = currentUser.username;
@@ -139,6 +144,7 @@ async function handleAuthSubmit(e) {
 }
 
 async function handleLogout() {
+  await StatsTracker.flush();
   try {
     await api("/api/auth/logout", { method: "POST", body: "{}" });
   } catch (_) {}
@@ -186,6 +192,7 @@ window.addEventListener("resize", () => {
 });
 
 $("#btnBack").addEventListener("click", async () => {
+  await StatsTracker.flush();
   if ($("#readerView").classList.contains("reader-fullscreen")) setReaderFullscreen(false);
   stopTts();
   closeTtsPanel();

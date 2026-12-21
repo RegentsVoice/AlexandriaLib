@@ -38,7 +38,10 @@ async function api(path, opts = {}) {
   }
   if (!res.ok) {
     const msg = (data && data.error) || (typeof data === "string" ? data : null) || res.statusText || "Ошибка";
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.status = res.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }

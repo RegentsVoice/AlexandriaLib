@@ -81,6 +81,20 @@ function initUserSchema(db) {
     CREATE TABLE IF NOT EXISTS pronunciation_settings (
       id INTEGER PRIMARY KEY CHECK (id = 1), use_shared INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE IF NOT EXISTS reading_activity (
+      id TEXT PRIMARY KEY, book_id TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
+      started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, mode TEXT NOT NULL,
+      words INTEGER NOT NULL DEFAULT 0, chapters INTEGER NOT NULL DEFAULT 0,
+      speed REAL NOT NULL DEFAULT 1, voice TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_time ON reading_activity(started_at);
+    CREATE INDEX IF NOT EXISTS idx_activity_book ON reading_activity(book_id, started_at);
+    CREATE TABLE IF NOT EXISTS reading_completions (
+      book_id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS reading_goals (
+      id INTEGER PRIMARY KEY CHECK (id = 1), settings TEXT NOT NULL
+    );
   `);
   const ensureColumn = (table, name, definition) => {
     if (!db.prepare("PRAGMA table_info(" + table + ")").all().some(column => column.name === name))
@@ -493,7 +507,7 @@ function getUserBookState(user, bookId) {
   }
   const db = getUserDb(user.dbName);
   const st = db.prepare(
-    "SELECT progress, chapter_index AS chapterIndex, char_offset AS charOffset, status, last_tts AS lastTts FROM book_state WHERE book_id = ?"
+    "SELECT progress, chapter_index AS chapterIndex, char_offset AS charOffset, status, last_tts AS lastTts, updated_at AS positionVersion FROM book_state WHERE book_id = ?"
   ).get(bookId);
   const bookmarks = db.prepare(
     "SELECT id, book_id AS bookId, chapter_index AS chapterIndex, char_offset AS charOffset, label, icon, color, comment, created_at AS createdAt FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC"
@@ -509,6 +523,7 @@ function getUserBookState(user, bookId) {
     };
   }
   return {
+    positionVersion: st.positionVersion || 0,
     progress: st.progress || 0,
     chapterIndex: st.chapterIndex || 0,
     charOffset: st.charOffset || 0,
@@ -531,7 +546,7 @@ function setUserBookState(user, bookId, state) {
       char_offset = excluded.char_offset,
       status = excluded.status,
       last_tts = excluded.last_tts,
-      updated_at = excluded.updated_at
+      updated_at = MAX(COALESCE(book_state.updated_at, 0) + 1, excluded.updated_at)
   `).run(
     bookId,
     state.progress != null ? state.progress : 0,

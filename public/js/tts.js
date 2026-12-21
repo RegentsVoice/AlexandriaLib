@@ -677,6 +677,8 @@ async function playAt(pos, gen, partOffset = 0) {
   ttsAudio.src = url;
 
   ttsAudio.onended = () => {
+    if (!ttsStopped && gen === ttsGeneration && typeof StatsTracker !== "undefined")
+      StatsTracker.spoken(currentBook, item.text, end >= segment.end && ttsSentences[pos + 1]?.ch !== item.ch);
     try { URL.revokeObjectURL(url); } catch (_) {}
     if (!ttsStopped && gen === ttsGeneration) {
       if (end < segment.end) playAt(pos, gen, end - segment.start);
