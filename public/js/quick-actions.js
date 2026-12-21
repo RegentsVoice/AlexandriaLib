@@ -1,4 +1,4 @@
-// Reader actions share the same controls in the header, menu and keyboard.
+
 const QUICK_ACTIONS = [
   { id: "toc", label: "Оглавление", key: "T", icon: "toc", button: "#btnToc" },
   { id: "search", label: "Поиск по книге", key: "/", icon: "search", button: "#btnReaderSearch" },
@@ -46,9 +46,14 @@ function renderQuickToolbar() {
   const menuButton = $("#btnQuickMenu");
   const header = menuButton.parentElement;
   const items = $("#quickMenuItems");
+  const enabled = settings.quickActionsEnabled === true;
+  menuButton.classList.toggle("hidden", !enabled);
+  if (!enabled) closeQuickMenu();
   items.replaceChildren();
   let priority = 0;
-  for (const pref of quickActionPreferences()) {
+  const prefs = enabled ? quickActionPreferences() : QUICK_ACTIONS.map(action =>
+    ({ id: action.id, pinned: ["toc", "search", "marks", "audio"].includes(action.id) }));
+  for (const pref of prefs) {
     const action = QUICK_ACTIONS.find(a => a.id === pref.id);
     const button = $(action.button);
     header.insertBefore(button, menuButton);
@@ -75,6 +80,7 @@ function saveQuickActions(prefs) {
 function renderQuickSettings() {
   const list = $("#quickActionSettings");
   list.replaceChildren();
+  $("#enableQuickActions").checked = settings.quickActionsEnabled === true;
   const prefs = quickActionPreferences();
   prefs.forEach((pref, index) => {
     const action = QUICK_ACTIONS.find(a => a.id === pref.id);
@@ -114,7 +120,7 @@ function renderQuickSettings() {
   });
 }
 
-async function addQuickBookmark() {
+function addQuickBookmark() {
   if (!currentBook) return;
   const book = currentBook;
   const pos = readerSelectionPosition();
@@ -122,19 +128,11 @@ async function addQuickBookmark() {
     showToast("Закладка здесь уже есть", "ok");
     return;
   }
-  const label = pos.label || readerChapterText(pos.ch).slice(pos.offset, pos.offset + 80).trim();
-  try {
-    const mark = await api("/api/books/" + book.id + "/bookmarks", {
-      method: "POST", body: JSON.stringify({ chapterIndex: pos.ch, charOffset: pos.offset, label })
-    });
-    if (!book.bookmarks) book.bookmarks = [];
-    book.bookmarks.unshift(mark);
-    showToast("Закладка добавлена", "ok");
-  } catch (err) { showToast(err.message || "Не удалось добавить закладку", "error"); }
+  openPageBookmarkEditor(pos);
 }
 
 function handleQuickShortcut(e) {
-  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat ||
+  if (settings.quickActionsEnabled !== true || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat ||
       !currentBook || $("#readerView").classList.contains("hidden") ||
       document.querySelector(".overlay:not(.hidden)")) return false;
   if (e.code === "Space" && e.target?.closest?.("button, a")) return false;
@@ -159,8 +157,14 @@ $("#quickCustomize").addEventListener("click", () => {
   closeQuickMenu(true);
   openSettings("keys");
 });
+$("#enableQuickActions").addEventListener("change", e => {
+  settings.quickActionsEnabled = e.target.checked;
+  saveSettings();
+  renderQuickToolbar();
+});
 $("#resetQuickActions").addEventListener("click", () => {
   delete settings.quickActions;
+  delete settings.quickActionsEnabled;
   saveSettings();
   renderQuickToolbar();
   renderQuickSettings();

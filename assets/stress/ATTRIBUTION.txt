@@ -1,0 +1,25 @@
+Russian stress dictionary for AlexandriaLib
+
+Source: Russian and Ukrainian stress data, eugenysilin
+https://github.com/eugenysilin/russian-ukrainian-stress-data
+Underlying source: Wiktionary contributors
+https://www.wiktionary.org/
+
+License: Creative Commons Attribution-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-sa/4.0/
+Legal code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+The file ru-stress.tsv.gz is an adaptation of data/ru-stress-dict.gz
+and data/ru-yo-dict.gz from the same source.
+The source stress positions were converted to a plus sign before the
+stressed vowel. The resulting UTF-8 TSV contains the original word and its
+marked spelling. Invalid positions were omitted; + is also placed before ё.
+Where the ё table agrees with the stress position, stressed е is rendered as ё
+in the marked spelling. The lookup key retains the original spelling.
+The adapted data remains licensed under CC BY-SA 4.0.
+
+Upstream SHA-256:
+adf32b9cd1059597a14519a8f9348f9dc53e9dfb79e0e42989e884e108f41185
+Ё table SHA-256:
+4ecd5a0f29d7b528a1e4a85d62d4a376eb48834654fa76356924a542094c6d74
+Conversion script: scripts/format-stress-dictionary.py

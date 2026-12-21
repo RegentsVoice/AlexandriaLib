@@ -67,7 +67,7 @@ function Refresh-AlPath {
     $env:Path = $machine + ';' + $user + ';' + $env:Path
 }
 function Invoke-AlTask([string]$Exe, [string[]]$Arguments, [string]$Directory) {
-    # A separate PowerShell process keeps long native commands responsive to the UI.
+
     $job = Start-Job -ScriptBlock {
         param($exe, $nativeArgs, $dir, $logFile)
         $ErrorActionPreference = 'Continue'
@@ -230,8 +230,16 @@ try {
     Start-AlStep 'Загрузка моделей RUAccent и Silero'
     Invoke-AlTask $node @('scripts/setup-step.js', 'models') $root
     Complete-AlStep 'Модели TTS готовы'
+    $launcherScript = Join-Path $root 'scripts/launch-windows.ps1'
+    try {
+        & $launcherScript -CreateLauncher
+        if ($AlInteractive) { & $launcherScript -OfferShortcuts }
+    } catch {
+        Write-Warning ('Не удалось создать ярлык: ' + $_.Exception.Message)
+    }
     Write-Host ''
     Write-Host '  Установка завершена' -ForegroundColor Green
+    Write-Host ('  Запускатель: ' + (Join-Path $root 'AlexandriaLib.lnk')) -ForegroundColor White
     Write-Host ('  Запуск: cd "' + $root + '"; npm start') -ForegroundColor White
     Write-Host '  Адрес:  http://localhost:8766' -ForegroundColor Cyan
     Write-Host ('  Журнал: ' + $AlLog) -ForegroundColor DarkGray

@@ -12,6 +12,7 @@ import hf_compat
 from tts_cache import TtsCache, positive_env
 from tts_synthesis import apply_with_fallback
 from tts_text import normalize_for_tts
+from stress_dictionary import DATA as STRESS_DATA, StressDictionary
 from silero_model import load_silero
 
 import torch
@@ -29,6 +30,14 @@ tts_cache = TtsCache(
     total=positive_env("TTS_CACHE_MAX_FILES", 400),
 )
 model_lock = threading.Lock()
+
+print("Russian stress dictionary (local)...", flush=True)
+try:
+    stress_dictionary = StressDictionary(STRESS_DATA, CACHE_DIR / "stress")
+    print("Stress dictionary ready" if stress_dictionary.connection else "Stress dictionary not installed", flush=True)
+except Exception as error:
+    print("Stress dictionary unavailable:", str(error)[:300], flush=True)
+    stress_dictionary = None
 
 SAMPLE_RATE = 48000
 AVAILABLE_SPEAKERS = ["xenia", "aidar", "eugene", "kseniya", "baya"]
@@ -61,7 +70,8 @@ class TTSRequest(BaseModel):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 def get_cache_key(text: str, speaker: str, speed: float, user_id: str) -> str:
-    raw = f"tts-text-v2|{user_id}|{text}|{speaker}|{speed:.2f}"
+    dictionary_version = stress_dictionary.version if stress_dictionary else "none"
+    raw = f"tts-text-v3|{dictionary_version}|{user_id}|{text}|{speaker}|{speed:.2f}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -93,6 +103,9 @@ def synthesize(text: str, speaker: str = "xenia", speed: float = 1.0) -> bytes:
     for i, p in enumerate(protected):
         text_with_stress = text_with_stress.replace("ПРОТ" + str(i) + "Х", p)
         text_with_stress = text_with_stress.replace("прот" + str(i) + "х", p)
+
+    if stress_dictionary:
+        text_with_stress = stress_dictionary.apply(text_with_stress)
 
     chunks = apply_with_fallback(model, text_with_stress, text, speaker, SAMPLE_RATE,
                                  use_stress=use_stress)
@@ -134,8 +147,8 @@ def tts(req: TTSRequest, x_alexandria_user: Optional[str] = Header(default=None)
             headers={"X-Cache": "HIT", "Content-Disposition": "inline; filename=tts.wav"},
         )
 
-    # Silero and RUAccent share model state. Recheck the cache after acquiring
-    # the lock so concurrent requests for the same sentence synthesize once.
+
+
     with model_lock:
         data = tts_cache.get(x_alexandria_user, cache_key)
         if data is not None:

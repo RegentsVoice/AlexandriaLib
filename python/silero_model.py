@@ -25,7 +25,7 @@ def load_silero(local_only=False):
         language="ru",
         speaker="v5_5_ru",
         trust_repo=True,
-        # The exact upstream revision is pinned above. Avoid GitHub API
-        # requests for branch validation on every fresh installation.
+
+
         skip_validation=True,
     )

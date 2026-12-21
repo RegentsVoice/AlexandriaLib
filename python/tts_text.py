@@ -2,7 +2,7 @@
 
 import re
 
-# Patterns match complete abbreviations. Longer forms go first.
+
 _ABBREVIATIONS = [
     (r"до\s+н\.\s*э\.", "до нашей эры"),
     (r"н\.\s*э\.", "нашей эры"),
@@ -68,7 +68,7 @@ def normalize_for_tts(text: str) -> str:
     t = (text or "").strip()
     if not t:
         return ""
-    # Spell out numeric headings before passing them to the speech models.
+
     if re.fullmatch(r"[0-9\s.,:;!?…+\-–—]+", t) and re.search(r"[0-9]", t):
         return _speak_number_heading(t) + "."
     heading = re.fullmatch(r"((?:глава|часть|раздел|том)\s+)([0-9]+(?:\.[0-9]+)*)[.)]?", t, re.IGNORECASE)

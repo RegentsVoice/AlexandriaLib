@@ -164,6 +164,7 @@ function selectSettingsTab(name) {
   if (name === "server" && currentUser?.isAdmin) loadServerConfig();
   if (name === "users" && currentUser?.isAdmin) loadAdminUsers();
   if (name === "keys" && typeof renderQuickSettings === "function") renderQuickSettings();
+  if (name === "pronunciations" && typeof loadSharedPronunciations === "function") loadSharedPronunciations();
 }
 
 async function loadServerConfig() {

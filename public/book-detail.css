@@ -1,4 +1,4 @@
-/* Book overview and editor */
+
 #bookDetailView {
   display: flex;
   flex-direction: column;
@@ -114,13 +114,14 @@
 }
 .detail-reading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(120px, 155px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 18px;
   padding: 16px 0;
   border-top: 1px solid var(--ui-line);
   border-bottom: 1px solid var(--ui-line);
 }
+#bookDetailView .detail-editor > .detail-field { margin: 14px 0; }
 .detail-reading .detail-progress-block { margin: 0; min-width: 0; }
 .detail-reading .detail-progress-label {
   display: flex;

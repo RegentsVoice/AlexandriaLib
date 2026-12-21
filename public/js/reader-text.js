@@ -1,4 +1,4 @@
-// Offsets use UTF-16 indices, matching JavaScript strings and DOM Range.
+
 const ReaderText = (() => {
   function* iterateParagraphs(text) {
     const re = /[^\n]+(?:\n(?!\n)[^\n]+)*/g;
@@ -23,7 +23,7 @@ const ReaderText = (() => {
     if (!Number.isInteger(max) || max < 2) throw new RangeError("Invalid segment size");
     const result = [];
     for (const p of segmentParagraphs(text)) {
-      // Retain every character and its source offset, including whitespace.
+
       const sentences = p.text.matchAll(/[\s\S]+?(?:[.!?…]+[»”"']*(?=\s|$)\s*|$)/g);
       for (const sentence of sentences) {
         let start = p.start + sentence.index;
@@ -86,7 +86,7 @@ const ReaderText = (() => {
     for (let i = 0; i < ch; i++) before += (chapters[i]?.text || "").length;
     return Math.max(0, Math.min(1, (before + Math.min(Math.max(0, offset), (chapters[ch]?.text || "").length)) / total));
   }
-  // Book pages use the same fixed 1800-character unit as the library page count.
+
   function bookPages(chapters, ch, offset) {
     const length = i => Number.isFinite(chapters[i]?.length) ? chapters[i].length : (chapters[i]?.text || "").length;
     const last = chapters.length - 1;

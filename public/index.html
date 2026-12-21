@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="modern.css" />
   <link rel="stylesheet" href="mobile.css" />
   <link rel="stylesheet" href="book-detail.css" />
+  <link rel="stylesheet" href="pronunciation.css" />
 </head>
 <body data-theme="light">
 
@@ -154,7 +155,7 @@
       <button id="btnReaderMarks" class="btn-icon" title="Закладки и заметки" aria-label="Закладки и заметки"><svg class="icon"><use href="#i-bookmark"/></svg></button>
       <button type="button" id="btnQuickBookmark" class="btn-icon" title="Добавить закладку" aria-label="Добавить закладку"><svg class="icon"><use href="#i-plus"/></svg></button>
       <button type="button" id="btnQuickPlay" class="btn-icon" title="Воспроизведение" aria-label="Воспроизведение"><svg class="icon"><use href="#i-play"/></svg></button>
-      <button type="button" id="btnQuickMenu" class="btn-icon" title="Быстрые действия" aria-label="Быстрые действия" aria-expanded="false" aria-controls="quickMenu"><svg class="icon"><use href="#i-more"/></svg></button>
+      <button type="button" id="btnQuickMenu" class="btn-icon hidden" title="Быстрые действия" aria-label="Быстрые действия" aria-expanded="false" aria-controls="quickMenu"><svg class="icon"><use href="#i-more"/></svg></button>
       <button id="btnSettings" class="btn-icon" title="Настройки" aria-label="Настройки">
         <svg class="icon"><use href="#i-settings"/></svg>
       </button>
@@ -220,7 +221,7 @@
           </div>
         </div>
         <div id="ttsStatus" class="tts-status" role="status" aria-live="polite"></div>
-        <button type="button" class="btn-secondary" id="btnTtsDiagnose">Проверить синтез</button>
+        <button type="button" id="btnTtsStart" class="btn-primary tts-start">Старт</button>
       </div>
     </div>
 
@@ -231,13 +232,12 @@
       <div id="readerContent" class="reader-content reader-viewport"></div>
     </div>
     <button type="button" id="exitReaderFullscreen" class="reader-fullscreen-exit hidden" title="Выйти из полноэкранного режима" aria-label="Выйти из полноэкранного режима"><svg class="icon"><use href="#i-collapse"/></svg></button>
-    <div id="annotationTools" class="annotation-tools hidden" aria-label="Цвет выделения">
-      <span>Выделить</span>
-      <button type="button" data-color="yellow" aria-label="Жёлтый"></button>
-      <button type="button" data-color="green" aria-label="Зелёный"></button>
-      <button type="button" data-color="blue" aria-label="Синий"></button>
-      <button type="button" data-color="pink" aria-label="Розовый"></button>
-      <button type="button" id="annotationComment">С комментарием</button>
+    <div id="annotationTools" class="annotation-tools hidden" role="toolbar" aria-label="Действия с выделением">
+      <button type="button" id="annotationRead" class="annotation-read"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Читать отсюда</button>
+      <div class="annotation-actions">
+        <button type="button" id="annotationBookmark"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg>Закладка</button>
+        <button type="button" id="annotationPronunciation">Исправить произношение</button>
+      </div>
     </div>
     <div class="reader-bottom-bar" id="readerBottomBar">
       <div class="reader-page-controls">
@@ -334,6 +334,14 @@
             <span>Описание</span>
             <textarea id="detailDesc" class="field-input field-textarea" rows="6" maxlength="2000" placeholder="Добавить описание…"></textarea>
           </label>
+          <label class="detail-field detail-field-block">
+            <span>Статус чтения</span>
+            <select id="detailStatus" class="field-input">
+              <option value="queue">В очереди</option>
+              <option value="reading">Читаю</option>
+              <option value="finished">Прочитано</option>
+            </select>
+          </label>
           <div class="detail-editor-actions">
             <button type="button" id="btnDetailSave" class="btn-primary">Сохранить</button>
             <button type="button" id="btnDetailCancel" class="btn-secondary">Отмена</button>
@@ -344,13 +352,6 @@
               <div class="detail-progress-label"><span>Прогресс чтения</span><span id="detailProgressVal">0%</span></div>
               <div class="progress-bar detail-progress-bar"><div id="detailProgressBar" style="width:0%"></div></div>
             </div>
-            <label class="detail-field"><span>Статус</span>
-              <select id="detailStatus" class="field-input">
-                <option value="queue">В очереди</option>
-                <option value="reading">Читаю</option>
-                <option value="finished">Прочитано</option>
-              </select>
-            </label>
           </section>
           <section class="detail-description">
             <h2>Описание</h2>
@@ -362,6 +363,73 @@
   </div>
 
   
+  <dialog id="pronunciationDialog" class="pronunciation-dialog" aria-labelledby="pronunciationTitle">
+    <div class="pronunciation-head">
+      <h2 id="pronunciationTitle">Произношение</h2>
+      <button type="button" id="pronunciationListen" class="btn-secondary">▶ Прослушать</button>
+      <button type="button" id="pronunciationClose" class="btn-icon" aria-label="Закрыть">×</button>
+    </div>
+    <p id="pronunciationContext" class="pronunciation-context"></p>
+    <label class="pronunciation-field">Как произносить
+      <input id="pronunciationInput" class="field-input" maxlength="160" autocomplete="off" spellcheck="false" />
+    </label>
+    <div class="pronunciation-hint">Нажмите на вариант ударения или поставьте знак + перед ударной гласной.</div>
+    <div id="pronunciationSuggestions" class="pronunciation-suggestions"></div>
+    <label class="pronunciation-field">Где применять
+      <select id="pronunciationScope" class="field-input">
+        <option value="book">В этой книге</option>
+        <option value="global">Во всех книгах сервера</option>
+      </select>
+    </label>
+    <p id="pronunciationStatus" class="pronunciation-status" role="status" aria-live="polite"></p>
+    <div class="pronunciation-actions">
+      <button type="button" id="pronunciationDelete" class="btn-secondary hidden">Удалить исправление</button>
+      <button type="button" id="pronunciationCancel" class="btn-secondary">Отмена</button>
+      <button type="button" id="pronunciationSave" class="btn-primary">Сохранить</button>
+    </div>
+  </dialog>
+
+  <dialog id="pageBookmarkEditor" class="annotation-editor-dialog" aria-labelledby="pageBookmarkTitle">
+    <form id="pageBookmarkForm">
+      <div class="annotation-editor-header">
+        <h2 id="pageBookmarkTitle">Закладка страницы</h2>
+        <button type="button" id="pageBookmarkClose" class="btn-icon sm" aria-label="Закрыть">×</button>
+      </div>
+      <div class="page-bookmark-location" id="pageBookmarkLocation"></div>
+      <label class="annotation-editor-comment">Название
+        <input id="pageBookmarkLabel" type="text" maxlength="2000" placeholder="Название закладки">
+      </label>
+      <div id="pageBookmarkPicker"></div>
+      <label class="annotation-editor-comment">Комментарий
+        <textarea id="pageBookmarkComment" maxlength="4000" rows="2" placeholder="Добавить комментарий"></textarea>
+      </label>
+      <p id="pageBookmarkError" class="page-bookmark-error" role="alert" hidden></p>
+      <div class="annotation-editor-footer">
+        <button type="button" id="pageBookmarkCancel" class="reader-record-action">Отмена</button>
+        <button type="submit" id="pageBookmarkSave" class="btn-primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="annotationEditor" class="annotation-editor-dialog" aria-labelledby="annotationEditorTitle">
+    <form id="annotationEditorForm">
+      <div class="annotation-editor-header">
+        <h2 id="annotationEditorTitle">Закладка</h2>
+        <button type="button" id="annotationEditorClose" class="btn-icon sm" aria-label="Закрыть">×</button>
+      </div>
+      <blockquote id="annotationEditorQuote"></blockquote>
+      <div id="annotationBookmarkPicker"></div>
+      <label class="annotation-editor-comment">Комментарий
+        <textarea id="annotationEditorComment" maxlength="4000" rows="3" placeholder="Добавить комментарий"></textarea>
+      </label>
+      <p id="annotationEditorError" class="page-bookmark-error" role="alert" hidden></p>
+      <div class="annotation-editor-footer">
+        <button type="button" id="annotationEditorRemove" class="reader-record-action">Снять закладку</button>
+        <button type="submit" id="annotationEditorSave" class="btn-primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="readerToolsOverlay" class="overlay hidden" role="dialog" aria-label="Инструменты чтения">
     <div class="overlay-panel">
       <div class="overlay-header">
@@ -372,8 +440,13 @@
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
         <input id="readerSearchInput" class="field-input" type="search" placeholder="Найти в книге" aria-label="Найти в книге">
       </div>
-      <input id="annotationSearch" class="field-input hidden" type="search" placeholder="Поиск по заметкам" aria-label="Поиск по заметкам" />
-      <button id="readerAddMark" class="btn-primary hidden">Добавить закладку или заметку</button>
+      <div id="readerMarksFilters" class="reader-marks-filters hidden" role="group" aria-label="Тип записи">
+        <button type="button" data-mark-filter="all" aria-pressed="true">Все</button>
+        <button type="button" data-mark-filter="bookmarks" aria-pressed="false">Страницы</button>
+        <button type="button" data-mark-filter="notes" aria-pressed="false">В тексте</button>
+      </div>
+      <input id="annotationSearch" class="field-input hidden" type="search" placeholder="Поиск по закладкам и заметкам" aria-label="Поиск по закладкам и заметкам" />
+      <button id="readerAddMark" class="btn-primary hidden">Закладка страницы</button>
       <div id="readerToolsList" class="toc-list"></div>
     </div>
   </div>
@@ -404,6 +477,7 @@
           <button type="button" class="settings-tab active" data-tab="theme" role="tab" aria-selected="true">Оформление</button>
           <button type="button" class="settings-tab" data-tab="text" role="tab" aria-selected="false">Чтение</button>
           <button type="button" class="settings-tab" data-tab="audio" role="tab" aria-selected="false">Озвучка</button>
+          <button type="button" class="settings-tab" data-tab="pronunciations" role="tab" aria-selected="false">Произношение</button>
           <button type="button" class="settings-tab" data-tab="account" role="tab" aria-selected="false">Аккаунт</button>
           <button type="button" class="settings-tab" data-tab="keys" role="tab" aria-selected="false">Быстрые действия</button>
           <button type="button" class="settings-tab admin-only hidden" data-tab="server" role="tab" aria-selected="false">Сервер</button>
@@ -491,6 +565,26 @@
               </button>
             </div>
           </div>
+          <div class="settings-pane" data-pane="pronunciations" role="tabpanel" hidden>
+            <div class="settings-heading"><h3>Произношение</h3><p>Общие исправления хранятся на этом сервере.</p></div>
+            <label class="switch-row settings-switch">
+              <span class="switch-label"><strong>Использовать общие исправления</strong><small>Настройка вашего аккаунта</small></span>
+              <span class="switch"><input type="checkbox" id="useSharedPronunciations" checked /><span class="switch-track" aria-hidden="true"></span></span>
+            </label>
+            <h4 class="settings-section-title">Общие исправления</h4>
+            <p class="settings-hint">Изменения доступны всем пользователям сервера.</p>
+            <form id="sharedPronunciationForm" class="shared-pronunciation-form">
+              <label>Исходное слово<input class="field-input" id="sharedSource" maxlength="100" required /></label>
+              <label>Для озвучки<input class="field-input" id="sharedSpoken" maxlength="160" placeholder="Например, молок+о" required /></label>
+              <div class="shared-pronunciation-actions">
+                <button type="submit" class="btn-primary" id="sharedSave">Сохранить</button>
+                <button type="button" class="btn-secondary hidden" id="sharedCancel">Отмена</button>
+              </div>
+            </form>
+            <label class="shared-search">Поиск по исправлениям<input class="field-input" id="sharedSearch" type="search" /></label>
+            <div id="sharedRulesList"></div>
+            <button type="button" id="sharedMore" class="btn-secondary hidden">Показать ещё</button>
+          </div>
           <div class="settings-pane" data-pane="account" role="tabpanel" hidden>
             <div class="settings-heading"><h3>Аккаунт</h3><p>Управление паролем вашей учётной записи.</p></div>
             <div class="pwd-form">
@@ -508,14 +602,22 @@
               </label>
               <button type="button" class="btn-primary" id="btnChangePassword">Сменить пароль</button>
             </div>
-            <h4 class="settings-section-title">Настройки устройства</h4>
-            <p class="settings-hint">Перенесите тему, параметры чтения и озвучки в другой браузер.</p>
-            <button type="button" class="btn-secondary" id="exportSettings">Экспорт настроек</button>
-            <button type="button" class="btn-secondary" id="importSettings">Импорт настроек</button>
-            <input type="file" id="settingsFile" accept=".json,application/json" hidden />
+            <section class="device-settings" aria-labelledby="deviceSettingsTitle">
+              <h4 class="settings-section-title" id="deviceSettingsTitle">Настройки устройства</h4>
+              <p class="settings-hint">Перенесите тему, параметры чтения и озвучки в другой браузер.</p>
+              <div class="device-settings-actions">
+                <button type="button" class="btn-secondary" id="exportSettings">Экспорт настроек</button>
+                <button type="button" class="btn-secondary" id="importSettings">Импорт настроек</button>
+              </div>
+              <input type="file" id="settingsFile" accept=".json,application/json" hidden />
+            </section>
           </div>
           <div class="settings-pane" data-pane="keys" role="tabpanel" hidden>
             <div class="settings-heading"><h3>Быстрые действия</h3><p>Выберите кнопки панели читалки и их порядок.</p></div>
+            <label class="switch-row settings-switch">
+              <span class="switch-label"><strong>Меню быстрых действий</strong><small>Показывать меню и включить быстрые клавиши</small></span>
+              <span class="switch"><input type="checkbox" id="enableQuickActions"><span class="switch-track" aria-hidden="true"></span></span>
+            </label>
             <div id="quickActionSettings" class="quick-settings"></div>
             <button type="button" id="resetQuickActions" class="btn-secondary">Восстановить по умолчанию</button>
             <h4 class="settings-section-title">Клавиатура</h4>
@@ -590,8 +692,12 @@
   <script src="js/reader-text.js"></script>
   <script src="js/reader-loader.js"></script>
   <script src="js/library.js"></script>
+  <script src="js/bookmark-style.js"></script>
+  <script src="js/bookmark-picker.js"></script>
   <script src="js/reader.js"></script>
   <script src="js/reader-notes.js"></script>
+  <script src="js/pronunciation.js"></script>
+  <script src="js/shared-pronunciations.js"></script>
   <script src="js/settings-profile.js"></script>
   <script src="js/settings.js"></script>
   <script src="js/quick-actions.js"></script>

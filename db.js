@@ -45,6 +45,7 @@ function initCoreSchema(db) {
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);");
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);");
   db.exec("CREATE TABLE IF NOT EXISTS file_cleanup (id TEXT PRIMARY KEY, payload TEXT NOT NULL);");
+  db.exec("CREATE TABLE IF NOT EXISTS shared_pronunciations (source TEXT PRIMARY KEY, spoken TEXT NOT NULL);");
 }
 
 function initUserSchema(db) {
@@ -73,7 +74,22 @@ function initUserSchema(db) {
       quote TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id);
+    CREATE TABLE IF NOT EXISTS pronunciations (
+      book_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, spoken TEXT NOT NULL,
+      PRIMARY KEY (book_id, source)
+    );
+    CREATE TABLE IF NOT EXISTS pronunciation_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1), use_shared INTEGER NOT NULL DEFAULT 1
+    );
   `);
+  const ensureColumn = (table, name, definition) => {
+    if (!db.prepare("PRAGMA table_info(" + table + ")").all().some(column => column.name === name))
+      db.exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition);
+  };
+  ensureColumn("bookmarks", "icon", "TEXT NOT NULL DEFAULT 'bookmark'");
+  ensureColumn("bookmarks", "color", "TEXT NOT NULL DEFAULT 'yellow'");
+  ensureColumn("bookmarks", "comment", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("annotations", "icon", "TEXT NOT NULL DEFAULT 'bookmark'");
 }
 
 function getCoreDbPath() {
@@ -265,7 +281,7 @@ function deleteUser(id) {
   return true;
 }
 
-// Keep failed removals in SQLite so they can be retried on the next startup.
+
 function processFileCleanup() {
   const db = getCore();
   const booksRoot = path.join(ROOT, "books");
@@ -444,6 +460,7 @@ function deleteBook(id) {
     try {
       userDb.prepare("DELETE FROM bookmarks WHERE book_id = ?").run(id);
       userDb.prepare("DELETE FROM annotations WHERE book_id = ?").run(id);
+      userDb.prepare("DELETE FROM pronunciations WHERE book_id = ?").run(id);
       userDb.prepare("DELETE FROM book_state WHERE book_id = ?").run(id);
       userDb.exec("COMMIT");
     } catch (error) { userDb.exec("ROLLBACK"); throw error; }
@@ -479,7 +496,7 @@ function getUserBookState(user, bookId) {
     "SELECT progress, chapter_index AS chapterIndex, char_offset AS charOffset, status, last_tts AS lastTts FROM book_state WHERE book_id = ?"
   ).get(bookId);
   const bookmarks = db.prepare(
-    "SELECT id, book_id AS bookId, chapter_index AS chapterIndex, char_offset AS charOffset, label, created_at AS createdAt FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC"
+    "SELECT id, book_id AS bookId, chapter_index AS chapterIndex, char_offset AS charOffset, label, icon, color, comment, created_at AS createdAt FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC"
   ).all(bookId);
   if (!st) {
     return {
@@ -530,16 +547,9 @@ function addBookmark(user, bookId, bm) {
   if (!user || !user.dbName) return null;
   const db = getUserDb(user.dbName);
   db.prepare(
-    "INSERT INTO bookmarks (id, book_id, chapter_index, char_offset, label, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(bm.id, bookId, bm.chapterIndex, bm.charOffset, bm.label || "", bm.createdAt || Date.now());
-  const count = db.prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE book_id = ?").get(bookId);
-  if (count && count.c > 50) {
-    db.prepare(`
-      DELETE FROM bookmarks WHERE id IN (
-        SELECT id FROM bookmarks WHERE book_id = ? ORDER BY created_at ASC LIMIT ?
-      )
-    `).run(bookId, count.c - 50);
-  }
+    "INSERT INTO bookmarks (id, book_id, chapter_index, char_offset, label, icon, color, comment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run(bm.id, bookId, bm.chapterIndex, bm.charOffset, bm.label || "", bm.icon || "bookmark",
+    bm.color || "yellow", bm.comment || "", bm.createdAt || Date.now());
   return bm;
 }
 
@@ -549,22 +559,40 @@ function deleteBookmark(user, bookId, bmId) {
   db.prepare("DELETE FROM bookmarks WHERE id = ? AND book_id = ?").run(bmId, bookId);
   return true;
 }
+function updateBookmark(user, bookId, id, label, icon, color, comment) {
+  if (!user?.dbName) return 0;
+  return getUserDb(user.dbName).prepare(
+    "UPDATE bookmarks SET label = ?, icon = ?, color = ?, comment = ? WHERE book_id = ? AND id = ?"
+  ).run(label, icon, color, comment, bookId, id).changes;
+}
 
 function listAnnotations(user, bookId) {
   if (!user?.dbName) return [];
-  return getUserDb(user.dbName).prepare(`SELECT id, chapter_index AS chapterIndex,
-    start_offset AS start, end_offset AS end, color, quote, comment, created_at AS createdAt
+  const db = getUserDb(user.dbName);
+  const notes = db.prepare(`SELECT id, chapter_index AS chapterIndex,
+    start_offset AS start, end_offset AS end, color, icon, quote, comment, created_at AS createdAt
     FROM annotations WHERE book_id = ? ORDER BY chapter_index, start_offset`).all(bookId);
+  let update;
+  for (const note of notes) {
+    const quote = note.quote.trimEnd();
+    if (!quote.trim() || quote === note.quote) continue;
+    update ||= db.prepare("UPDATE annotations SET quote = ?, end_offset = ? WHERE book_id = ? AND id = ?");
+    note.quote = quote;
+    note.end = note.start + quote.length;
+    update.run(quote, note.end, bookId, note.id);
+  }
+
+  return notes.filter(note => note.quote.trim().length > 0);
 }
 function addAnnotation(user, bookId, a) {
   getUserDb(user.dbName).prepare(`INSERT INTO annotations
-    (id, book_id, chapter_index, start_offset, end_offset, color, quote, comment, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, bookId, a.chapterIndex, a.start, a.end,
-      a.color, a.quote, a.comment, a.createdAt);
+    (id, book_id, chapter_index, start_offset, end_offset, color, icon, quote, comment, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(a.id, bookId, a.chapterIndex, a.start, a.end,
+      a.color, a.icon || "bookmark", a.quote, a.comment, a.createdAt);
 }
-function updateAnnotation(user, bookId, id, color, comment) {
-  return getUserDb(user.dbName).prepare("UPDATE annotations SET color = ?, comment = ? WHERE book_id = ? AND id = ?")
-    .run(color, comment, bookId, id).changes;
+function updateAnnotation(user, bookId, id, color, comment, icon = null) {
+  return getUserDb(user.dbName).prepare("UPDATE annotations SET color = ?, comment = ?, icon = COALESCE(?, icon) WHERE book_id = ? AND id = ?")
+    .run(color, comment, icon, bookId, id).changes;
 }
 function deleteAnnotation(user, bookId, id) {
   return getUserDb(user.dbName).prepare("DELETE FROM annotations WHERE book_id = ? AND id = ?").run(bookId, id).changes;
@@ -754,7 +782,7 @@ module.exports = {
   getUserBookState,
   getUserBookSummaries,
   setUserBookState,
-  addBookmark,
+  addBookmark, updateBookmark,
   deleteBookmark,
   listAnnotations, addAnnotation, updateAnnotation, deleteAnnotation,
   migrateFromJson,

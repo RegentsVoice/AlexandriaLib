@@ -3720,7 +3720,7 @@ body.tts-pick-mode .sentence.picked {
   display: none !important;
 }
 
-/* Reader layout */
+
 .reader-view-wrap {
   padding: 12px clamp(12px, 3vw, 40px);
   align-items: center;

@@ -5,7 +5,7 @@ function progressSettings(s) {
   return { showChapterPages: s.showChapterPages === true, showBookPages: s.showBookPages !== false,
     showBookPercent: s.showBookPercent === true };
 }
-// Only device preferences are portable. Account data and credentials are excluded.
+
 function normalizeSettingsProfile(s) {
   const out = {};
   const choice = (key, values) => { if (values.includes(s[key])) out[key] = s[key]; };
@@ -27,7 +27,7 @@ function normalizeSettingsProfile(s) {
   range("lineHeight", 1.3, 2);
   range("speed", 0.7, 1.4);
   range("volume", 0, 1);
-  for (const key of ["showWaveform", "showMiniPlayer"])
+  for (const key of ["showWaveform", "showMiniPlayer", "quickActionsEnabled"])
     if (typeof s[key] === "boolean") out[key] = s[key];
   if (Array.isArray(s.quickActions)) {
     const ids = ["toc", "search", "marks", "audio", "bookmark", "play"];

@@ -1,6 +1,7 @@
 let ttsSentences = [];
 let ttsPos = 0;
 let ttsCache = new Map();
+let ttsPartCache = new Map();
 let ttsPrefetching = new Set();
 let ttsStopped = true;
 let ttsPicked = null;
@@ -20,9 +21,18 @@ let waveData = null;
 let waveRaf = 0;
 let waveAudioCtx = null;
 
+function setTtsPlayDisabled(disabled) {
+  for (const selector of ["#btnTtsPlay", "#btnTtsStart"]) {
+    const button = $(selector);
+    if (button) button.disabled = disabled;
+  }
+}
+
 function setPlayIcon(playing) {
   const href = playing ? "#i-pause" : "#i-play";
   const title = playing ? "Пауза" : "Слушать";
+  const start = $("#btnTtsStart");
+  if (start) start.textContent = playing ? "Пауза" : "Старт";
   ["#btnTtsPlay", "#btnBarTtsPlay", "#btnQuickPlay"].forEach((sel) => {
     const btn = $(sel);
     if (!btn) return;
@@ -205,14 +215,14 @@ function openTtsPanel() {
 async function checkTtsConnection() {
   if (!ttsStatus) return;
   const generation = ttsGeneration;
-  ttsStatus.textContent = "Проверка локальной озвучки…";
+  ttsStatus.textContent = "";
   try {
     const response = await fetch("/api/tts/diagnostics", { cache: "no-store", signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("health");
     const health = await response.json();
     if (generation !== ttsGeneration || !ttsStopped || !ttsPanelOpen) return;
     ttsStatus.textContent = health.state === "ready"
-      ? "Сервис готов · " + (health.accentizer ? "RUAccent" : "ударения Silero")
+      ? ""
       : health.state === "timeout" ? "Сервис не ответил вовремя. Проверьте терминал сервера."
       : health.state === "invalid" ? "Сервис вернул неверный ответ. Перезапустите сервер."
       : "Сервис недоступен. Проверьте терминал и доступ к 127.0.0.1:8765 в настройках VPN.";
@@ -222,24 +232,6 @@ async function checkTtsConnection() {
     }
   }
 }
-
-$("#btnTtsDiagnose")?.addEventListener("click", async () => {
-  const button = $("#btnTtsDiagnose");
-  button.disabled = true;
-  ttsStatus.textContent = "Проверка синтеза…";
-  try {
-    const response = await fetch("/api/tts/tts", { method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "Проверка озвучки.", speaker: getTtsSpeaker(), speed: 1 }),
-      signal: AbortSignal.timeout(180000) });
-    if (!response.ok) throw new Error("Синтез вернул ошибку " + response.status);
-    const audio = await response.arrayBuffer();
-    if (!audio.byteLength) throw new Error("Сервис вернул пустое аудио");
-    ttsStatus.textContent = "Синтез работает · " + Math.round(audio.byteLength / 1024) + " КБ";
-  } catch (error) {
-    ttsStatus.textContent = "Проверка не удалась: " + error.message;
-  } finally { button.disabled = false; }
-});
 
 function closeTtsPanel() {
   ttsPanelOpen = false;
@@ -308,6 +300,7 @@ function onTtsPlayClick() {
 }
 
 $("#btnTtsPlay").addEventListener("click", onTtsPlayClick);
+$("#btnTtsStart")?.addEventListener("click", onTtsPlayClick);
 $("#btnBarTtsPlay")?.addEventListener("click", onTtsPlayClick);
 
 let lastPrevClick = 0;
@@ -411,7 +404,7 @@ async function fetchSentenceAudio(text, gen, { signal } = {}) {
       res = await fetch("/api/tts/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: t, speaker, speed }),
+        body: JSON.stringify({ text: t, speaker, speed, bookId: currentBook?.id }),
         signal,
       });
     } catch (err) {
@@ -454,6 +447,10 @@ async function fetchSentenceAudio(text, gen, { signal } = {}) {
 }
 
 function clearPrefetch() {
+  for (const entry of ttsPartCache.values()) {
+    if (entry.url) URL.revokeObjectURL(entry.url);
+  }
+  ttsPartCache.clear();
   for (const entry of ttsCache.values()) {
     try {
       if (entry && entry.url) URL.revokeObjectURL(entry.url);
@@ -461,6 +458,36 @@ function clearPrefetch() {
   }
   ttsCache.clear();
   ttsPrefetching.clear();
+}
+
+function prepareTtsPart(pos, start, end, text, gen) {
+  const key = pos + ":" + start + ":" + end;
+  if (!ttsPartCache.has(key)) {
+    const entry = {};
+    ttsPartCache.set(key, entry);
+    entry.promise = fetchSentenceAudio(text, gen, { signal: ttsAbort?.signal }).then(url => {
+      if (ttsPartCache.get(key) !== entry || gen !== ttsGeneration) {
+        URL.revokeObjectURL(url);
+        throw new Error("cancelled");
+      }
+      entry.url = url;
+      return url;
+    }).catch(error => {
+      if (ttsPartCache.get(key) === entry) ttsPartCache.delete(key);
+      throw error;
+    });
+
+    entry.promise.catch(() => {});
+  }
+  return ttsPartCache.get(key).promise;
+}
+
+async function takeTtsPart(pos, start, end, text, gen) {
+  const key = pos + ":" + start + ":" + end;
+  const promise = prepareTtsPart(pos, start, end, text, gen);
+  const url = await promise;
+  ttsPartCache.delete(key);
+  return url;
 }
 
 function fillPrefetch(gen) {
@@ -541,7 +568,7 @@ async function advanceToChapter(chIndex, fromEnd) {
   return true;
 }
 
-async function playAt(pos, gen) {
+async function playAt(pos, gen, partOffset = 0) {
   if (gen !== ttsGeneration) return;
   if (ttsStopped) {
     finishTts();
@@ -567,13 +594,27 @@ async function playAt(pos, gen) {
   }
 
   ttsPos = pos;
-  const item = ttsSentences[pos];
-  if (!item || !sanitizeTtsText(item.text)) {
+  const segment = ttsSentences[pos];
+  if (!segment || !sanitizeTtsText(segment.text)) {
     return playAt(pos + 1, gen);
   }
 
+
+
+
+  const start = segment.start + partOffset;
+  highlightSentence(segment.ch, segment.si, start);
+  const end = segment.heading || typeof readerSpeechEnd !== "function"
+    ? segment.end : readerSpeechEnd(segment.ch, segment.si, start, segment.end);
+  const split = !segment.heading && (partOffset > 0 || end < segment.end);
+  const item = split
+    ? { ...segment, text: segment.text.slice(partOffset, end - segment.start) }
+    : segment;
+  if (!sanitizeTtsText(item.text)) {
+    return end < segment.end ? playAt(pos, gen, end - segment.start) : playAt(pos + 1, gen);
+  }
+
   currentChapterIndex = item.ch;
-  highlightSentence(item.ch, item.si);
   if (typeof currentBook !== "undefined" && currentBook) {
     currentBook.lastTts = { ch: item.ch, si: item.si };
   }
@@ -584,32 +625,42 @@ async function playAt(pos, gen) {
   let fromCache = false;
   const cached = ttsCache.get(pos);
   if (cached && cached.url) {
-    url = cached.url;
+    if (split) URL.revokeObjectURL(cached.url);
+    else {
+      url = cached.url;
+      fromCache = true;
+    }
     ttsCache.delete(pos);
-    fromCache = true;
   }
 
   try {
     if (!url) {
-      $("#btnTtsPlay").disabled = true;
+      setTtsPlayDisabled(true);
       if (ttsStatus) ttsStatus.textContent = `Генерация ${pos + 1}/${ttsSentences.length}...`;
       if (!ttsAbort) ttsAbort = new AbortController();
-      const audioPromise = fetchSentenceAudio(item.text, gen, { signal: ttsAbort.signal });
+      const audioPromise = split
+        ? takeTtsPart(pos, start, end, item.text, gen)
+        : fetchSentenceAudio(item.text, gen, { signal: ttsAbort.signal });
+      if (end < segment.end && typeof readerSpeechEnd === "function") {
+        const nextEnd = readerSpeechEnd(segment.ch, segment.si, end, segment.end, readerState.page + 1);
+        const nextText = segment.text.slice(end - segment.start, nextEnd - segment.start);
+        if (sanitizeTtsText(nextText)) prepareTtsPart(pos, end, nextEnd, nextText, gen);
+      }
       fillPrefetch(gen);
       url = await audioPromise;
       if (gen !== ttsGeneration) {
         try { URL.revokeObjectURL(url); } catch (_) {}
         return;
       }
-      $("#btnTtsPlay").disabled = false;
+      setTtsPlayDisabled(false);
     }
   } catch (err) {
     if (err.message === "cancelled") return;
-    $("#btnTtsPlay").disabled = false;
+    setTtsPlayDisabled(false);
     const msg = err.message || "Ошибка TTS";
     if (ttsStatus) ttsStatus.textContent = msg;
     if (typeof showToast === "function") showToast(msg, "error");
-    highlightSentence(item.ch, item.si);
+    highlightSentence(item.ch, item.si, start);
     isSpeaking = false;
     ttsStopped = true;
     setPlayIcon(false);
@@ -618,7 +669,7 @@ async function playAt(pos, gen) {
     return;
   }
 
-  highlightSentence(item.ch, item.si);
+  highlightSentence(item.ch, item.si, start);
   fillPrefetch(gen);
 
   ttsAudio.onended = null;
@@ -627,14 +678,17 @@ async function playAt(pos, gen) {
 
   ttsAudio.onended = () => {
     try { URL.revokeObjectURL(url); } catch (_) {}
-    if (!ttsStopped && gen === ttsGeneration) playAt(pos + 1, gen);
+    if (!ttsStopped && gen === ttsGeneration) {
+      if (end < segment.end) playAt(pos, gen, end - segment.start);
+      else playAt(pos + 1, gen);
+    }
   };
   ttsAudio.onerror = () => {
     try { URL.revokeObjectURL(url); } catch (_) {}
     if (ttsStopped || gen !== ttsGeneration) return;
     if (ttsStatus) ttsStatus.textContent = "Ошибка воспроизведения";
     if (typeof showToast === "function") showToast("Ошибка воспроизведения", "error");
-    highlightSentence(item.ch, item.si);
+    highlightSentence(item.ch, item.si, start);
     isSpeaking = false;
     ttsStopped = true;
     setPlayIcon(false);
@@ -665,7 +719,7 @@ async function playAt(pos, gen) {
     setPlayIcon(false);
     setScrollLock(false);
     if (err.name === "NotAllowedError") {
-      // Keep the generated audio ready for the next explicit play gesture.
+
       isSpeaking = true;
       if (ttsStatus) ttsStatus.textContent = "Нажмите «Слушать» для запуска аудио";
       if (typeof showToast === "function") showToast("Нажмите «Слушать» для запуска аудио");
@@ -968,7 +1022,7 @@ function finishTts() {
   setPlayIcon(false);
   updateMediaSession("none");
   updateReaderBarTts();
-  $("#btnTtsPlay").disabled = false;
+  setTtsPlayDisabled(false);
   if (ttsStatus) ttsStatus.textContent = ttsPos >= ttsSentences.length - 1 ? "Готово" : "";
   clearHighlight();
   if (!ttsPanelOpen) document.body.classList.remove("tts-pick-mode");
@@ -1012,7 +1066,7 @@ function stopTts(updateUi = true) {
   if (updateUi) {
     setPlayIcon(false);
     updateReaderBarTts();
-    $("#btnTtsPlay").disabled = false;
+    setTtsPlayDisabled(false);
     if (ttsStatus) ttsStatus.textContent = "";
     clearHighlight();
     if (!ttsPanelOpen) document.body.classList.remove("tts-pick-mode");

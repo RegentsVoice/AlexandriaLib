@@ -23,8 +23,8 @@ def apply() -> None:
         return
 
     if os.name == "nt":
-        # Windows can allow a probe link yet reject a later cache link with
-        # WinError 1314. Ask Hugging Face to use its copy/move fallback.
+
+
         from huggingface_hub import file_download
 
         file_download.are_symlinks_supported = lambda cache_dir=None: False

@@ -1,4 +1,4 @@
-// Populate empty model volumes once. Subsequent starts use the local files.
+
 const fs = require("node:fs");
 const path = require("node:path");
 const { PYTHON_DIR } = require("../lib/config");

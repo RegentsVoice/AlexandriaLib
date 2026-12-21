@@ -27,6 +27,7 @@ const {
 } = require("./lib/setup");
 const { registerBookRoutes } = require("./routes/books");
 const { registerTtsRoutes, checkLocalTts } = require("./routes/tts");
+const { registerPronunciationRoutes } = require("./lib/pronunciations");
 
 function startExpress() {
   const app = express();
@@ -48,6 +49,7 @@ function startExpress() {
   });
 
   registerBookRoutes(app);
+  registerPronunciationRoutes(app);
   registerTtsRoutes(app);
 
   app.use(express.static(PUBLIC_DIR));
@@ -96,7 +98,7 @@ async function main() {
     consoleUI.ok("Подготовка завершена");
   } else {
     consoleUI.info("Окружение готово");
-    // Explicit setup also repairs missing model files in an existing environment.
+
     if (setupOnly) predownloadModels();
   }
 

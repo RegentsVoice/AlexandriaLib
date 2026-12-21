@@ -248,6 +248,7 @@ $("#btnDetailDelete")?.addEventListener("click", async () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (!$("#settingsOverlay")?.classList.contains("hidden")) return;
   const tag = (e.target && e.target.tagName) || "";
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable) return;
@@ -336,7 +337,8 @@ $("#btnChangePassword")?.addEventListener("click", async () => {
 
 $("#btnDetailEdit")?.addEventListener("click", () => {
   setDetailEditing(true);
-  $("#detailTitle").focus();
+  const book = findBookById(detailBookId);
+  $(canEditBookLocal(book) ? "#detailTitle" : "#detailStatus").focus();
 });
 $("#btnDetailCancel")?.addEventListener("click", () => {
   const book = findBookById(detailBookId);
@@ -353,25 +355,6 @@ $("#btnDetailSave")?.addEventListener("click", async (event) => {
     }
   } finally { button.disabled = false; }
 });
-$("#detailStatus")?.addEventListener("change", async (event) => {
-  const select = event.currentTarget;
-  const id = detailBookId;
-  const book = findBookById(id);
-  if (!book) return;
-  select.disabled = true;
-  try {
-    await api("/api/books/" + id, {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: select.value }),
-    });
-    await loadBooks();
-    showToast("Статус сохранён", "ok", 1800);
-  } catch (err) {
-    select.value = bookStatus(book);
-    showToast(err.message || "Ошибка сохранения", "error");
-  } finally { select.disabled = false; }
-});
-
 $("#libSearch")?.addEventListener("input", (e) => {
   libQuery = e.target.value || "";
   renderLibrary();

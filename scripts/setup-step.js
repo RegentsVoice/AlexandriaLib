@@ -1,5 +1,5 @@
-// Individual setup stages for the installers. The marker is written only
-// after all Python dependencies and models have been installed successfully.
+
+
 const {
   needsSetup, ensureVenv, installPythonDeps, predownloadModels, writeSetupMarker,
 } = require("../lib/setup");

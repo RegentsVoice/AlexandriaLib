@@ -1,7 +1,7 @@
 const http = require("node:http");
 const { PYTHON_PORT } = require("../lib/config");
 
-// A dedicated agent connects directly to loopback, independently of proxy settings.
+
 const localAgent = new http.Agent({ keepAlive: true });
 
 function checkLocalTts(port = PYTHON_PORT) {
@@ -88,7 +88,23 @@ function registerTtsRoutes(app) {
     res.setHeader("Cache-Control", "no-store");
     res.json(await getLocalTtsDiagnostics());
   });
-  app.use("/api/tts", requireAuth, (req, res) => forwardTts(req, res));
+  app.use("/api/tts", requireAuth, (req, res) => {
+    if (req.method === "POST" && req.url.split("?")[0] === "/tts") {
+      const { bookId, rawPronunciation, text, speaker, speed } = req.body || {};
+      const db = require("../db");
+      const { canSeeBook } = require("../auth");
+      const { listPronunciations, applyPronunciations } = require("../lib/pronunciations");
+      if (bookId && (typeof bookId !== "string" || !canSeeBook(db.getBookById(bookId), req.user)))
+        return res.status(404).json({ error: "Книга не найдена" });
+      if (typeof text !== "string" || text.length > 5000)
+        return res.status(400).json({ error: "Некорректный текст" });
+      const spoken = rawPronunciation === true ? text :
+        applyPronunciations(text, listPronunciations(req.fullUser, bookId || ""));
+      if (spoken.length > 5000) return res.status(400).json({ error: "Слишком длинный текст" });
+      req.body = { text: spoken, speaker, speed };
+    }
+    return forwardTts(req, res);
+  });
 }
 
 module.exports = { registerTtsRoutes, forwardTts, checkLocalTts, getLocalTtsDiagnostics };

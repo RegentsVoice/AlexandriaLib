@@ -17,7 +17,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY python/requirements.txt python/hf_compat.py python/tts_server.py python/tts_cache.py python/silero_model.py python/tts_synthesis.py python/tts_text.py ./python/
+COPY python/requirements.txt python/hf_compat.py python/tts_server.py python/tts_cache.py python/silero_model.py python/tts_synthesis.py python/tts_text.py python/stress_dictionary.py ./python/
+COPY assets/stress ./assets/stress
 COPY lib ./lib
 COPY routes ./routes
 COPY public ./public

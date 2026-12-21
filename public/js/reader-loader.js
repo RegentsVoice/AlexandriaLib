@@ -1,4 +1,4 @@
-// Keep a small window of chapter text in the browser. The manifest stays available.
+
 const ReaderLoader = (() => {
   const states = new WeakMap();
   function state(book) {
@@ -40,7 +40,7 @@ const ReaderLoader = (() => {
     }
     return s.pending.get(index);
   }
-  // Prefetch must never move the active reading position or evict its chapter.
+
   async function prefetch(book, index, focus) {
     if (!book?.chapters?.[index] || loaded(book, index)) return false;
     const s = state(book);

@@ -70,7 +70,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 task() {
-  # Keep stdin closed so commands cannot consume a piped installer.
+
   "$@" </dev/null >>"$log_file" 2>&1 &
   active_pid=$!
   local started=$SECONDS tick=0 elapsed
@@ -228,5 +228,11 @@ complete_step 'Пакеты TTS готовы'
 start_step
 task node scripts/setup-step.js models
 complete_step 'Модели TTS готовы'
+
+if bash "$root/scripts/launch-linux.sh" --create-launcher; then
+  bash "$root/scripts/launch-linux.sh" --offer-shortcuts || printf '  Не удалось создать выбранный ярлык.\n' >&2
+else
+  printf '  Не удалось создать запускатель.\n' >&2
+fi
 
 printf '\n  Установка завершена\n  Запуск: cd %q && npm start\n  Адрес:  http://localhost:8766\n  Журнал: %s\n' "$root" "$log_file"

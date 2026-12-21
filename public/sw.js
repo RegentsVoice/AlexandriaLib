@@ -1,14 +1,14 @@
-const CACHE = "al-static-v23";
+const CACHE = "al-static-v51";
 const ASSETS = [
-  "/", "/index.html", "/style.css", "/modern.css", "/mobile.css", "/book-detail.css", "/app.js",
+  "/", "/index.html", "/style.css", "/modern.css", "/mobile.css", "/book-detail.css", "/pronunciation.css", "/app.js",
   "/js/core.js", "/js/tts.js", "/js/reader-text.js", "/js/reader-loader.js", "/js/library.js",
-  "/js/reader.js", "/js/reader-notes.js", "/js/settings-profile.js", "/js/settings.js", "/js/quick-actions.js", "/logo.png", "/favicon.png",
+  "/js/bookmark-style.js", "/js/bookmark-picker.js", "/js/reader.js", "/js/reader-notes.js", "/js/pronunciation.js", "/js/shared-pronunciations.js", "/js/settings-profile.js", "/js/settings.js", "/js/quick-actions.js", "/logo.png", "/favicon.png",
   "/manifest.webmanifest"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then(async (cache) => {
-    // A missing optional icon must not prevent the worker from updating.
+
     await Promise.all(ASSETS.map((asset) => cache.add(asset).catch(() => {})));
     await self.skipWaiting();
   }));
@@ -28,7 +28,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin ||
       url.pathname.startsWith("/api/") || !ASSETS.includes(url.pathname)) return;
-  // Always check the server for the latest app shell and scripts.
+
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {

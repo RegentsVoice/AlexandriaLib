@@ -67,7 +67,12 @@ function collectFromPick(ch, si) {
 function collectFromVisiblePage() {
   const segments = collectSentencesFromChapter(readerState.chapter);
   const first = segments.find(s => s.end > readerState.offset);
-  return first ? segments.filter(s => s.si >= first.si) : [];
+  if (!first) return [];
+  return segments.slice(segments.indexOf(first)).map((s, i) => {
+    if (i || s.heading || readerState.offset <= s.start) return s;
+    const start = readerState.offset;
+    return { ...s, start, text: s.text.slice(start - s.start) };
+  });
 }
 
 function normSentenceText(s) {
@@ -197,6 +202,28 @@ function readerColumnAt(span, index = 0) {
   return Math.max(0, Math.floor((rect.left - base.left + 1) / readerState.stride));
 }
 
+
+
+function readerSpeechEnd(ch, si, start, end, page = readerState.page) {
+  if (readerMode() === "scroll" || !readerState.stride || !readerState.flow) return end;
+  const span = ch === readerState.chapter
+    ? readerState.flow.querySelector('.reader-segment:not([data-ch])[data-si="' + si + '"]')
+    : readerState.flow.querySelector('.reader-preview[data-chapter="' + ch + '"] [data-si="' + si + '"]');
+  if (!span) return end;
+  const base = Number(span.dataset.start);
+  const target = (page + 1) * readerState.columns + readerState.phase;
+  let lo = Math.max(start, base), hi = Math.min(end, base + span.textContent.length);
+  let probe = hi - 1;
+  while (probe > lo && /\s/.test(span.textContent[probe - base])) probe--;
+  if (lo >= hi || readerColumnAt(span, probe - base) < target) return end;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (readerColumnAt(span, mid - base) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > start ? lo : end;
+}
+
 function readerLastColumn(container) {
   const spans = container.querySelectorAll(".reader-segment");
   const base = readerState.flow.getBoundingClientRect();
@@ -262,7 +289,7 @@ function readerMeasure() {
     renderReaderHighlights();
     return;
   }
-  const gap = mode === "spread" ? 64 : 0;
+  const gap = mode === "spread" ? 48 : 0;
   const width = (viewport.clientWidth - gap * (readerState.columns - 1)) / readerState.columns;
   flow.style.setProperty("--column-width", Math.max(1, width) + "px");
   flow.style.setProperty("--column-gap", gap + "px");
@@ -502,12 +529,28 @@ function saveProgressDebounced() {
 function readerCheckpointKey() {
   return currentUser && currentBook ? "al_pending_" + currentUser.id + "_" + currentBook.id : null;
 }
+function readerCompletedPosition() {
+  if (!currentBook || !readerState.flow) return null;
+  const chapter = readerState.chapter;
+  if (readerMode() === "scroll") {
+    const viewport = $("#readerContent");
+    if (viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 2 ||
+        readerNextContentChapter(chapter) !== null) return null;
+    return { chapterIndex: chapter, charOffset: readerChapterText(chapter).length };
+  }
+  if (readerState.page < readerState.pages - 1) return null;
+  const endChapter = readerState.previewComplete ? readerState.previewChapter : chapter;
+  if (endChapter == null || readerNextContentChapter(endChapter) !== null) return null;
+  return { chapterIndex: endChapter, charOffset: readerChapterText(endChapter).length };
+}
 function writeReaderCheckpoint() {
   const key = readerCheckpointKey();
   if (!key) return null;
-  const ch = readerState.chapter, offset = readerState.offset;
+  const completed = readerCompletedPosition();
+  const ch = completed?.chapterIndex ?? readerState.chapter;
+  const offset = completed?.charOffset ?? readerState.offset;
   const body = { chapterIndex: ch, charOffset: offset,
-    progress: Math.floor(ReaderText.progression(currentBook.chapters, ch, offset) * 100),
+    progress: completed ? 100 : Math.floor(ReaderText.progression(currentBook.chapters, ch, offset) * 100),
     lastTts: currentBook.lastTts || null };
   const value = JSON.stringify(body);
   try { localStorage.setItem(key, value); } catch (_) {}
@@ -530,10 +573,12 @@ function saveProgress() {
     try {
       await api("/api/books/" + id + "/progress", { method: "PUT", body: JSON.stringify(body) });
       clearReaderCheckpoint(checkpoint);
-      if (currentBook?.id === id && readerState.chapter === body.chapterIndex && readerState.offset === body.charOffset) {
+      if (currentBook?.id === id && ((readerState.chapter === body.chapterIndex && readerState.offset === body.charOffset) ||
+          (body.progress === 100 && readerCompletedPosition()))) {
         currentBook.chapterIndex = body.chapterIndex;
         currentBook.charOffset = body.charOffset;
         currentBook.progress = body.progress;
+        if (body.progress === 100) currentBook.status = "finished";
       }
     } catch (err) {
       if (typeof showToast === "function") showToast("Не удалось сохранить позицию", "error");
@@ -564,6 +609,17 @@ async function openBook(id) {
   const initial = Math.max(0, Math.min(book.chapters.length - 1, book.chapterIndex || 0));
   await ReaderLoader.ensure(book, initial);
   if (request !== readerOpenRequest) return;
+  if (book.status !== "reading") {
+    try {
+      await api("/api/books/" + encodeURIComponent(id), {
+        method: "PATCH", body: JSON.stringify({ status: "reading" })
+      });
+      book.status = "reading";
+    } catch (error) {
+      showToast(error.message || "Не удалось обновить статус чтения", "error");
+    }
+    if (request !== readerOpenRequest) return;
+  }
   currentBook = book;
   loadReaderAnnotations(book);
   let resume = null;
@@ -601,7 +657,7 @@ async function openBook(id) {
   if (document.fonts?.ready) document.fonts.ready.then(applyLayoutMode);
 }
 
-function highlightSentence(ch, si) {
+function highlightSentence(ch, si, offset = null) {
   if (si === readerChapterSegments(ch).length && ReaderText.isNumberedHeading(currentBook?.chapters?.[ch]?.title)) {
     if (ch === readerState.previewChapter) {
       const heading = readerState.flow?.querySelector(".reader-preview .reader-flow-title");
@@ -621,20 +677,22 @@ function highlightSentence(ch, si) {
   }
   const segment = readerChapterSegments(ch)[si];
   if (!segment) return;
+  const position = offset == null ? segment.start : Math.max(segment.start, Math.min(offset, segment.end - 1));
   if (ch === readerState.previewChapter) {
     const preview = readerState.flow?.querySelector('.reader-preview [data-si="' + si + '"]');
     const viewport = $("#readerContent").getBoundingClientRect();
-    if (preview && [...preview.getClientRects()].some(r => r.right > viewport.left && r.left < viewport.right)) {
+    const rect = readerCharRect(preview, position - segment.start);
+    if (rect && rect.right > viewport.left && rect.left < viewport.right) {
       clearHighlight();
       preview.classList.add("active");
       return;
     }
   }
   const visible = ch === readerState.chapter && (readerMode() === "scroll" ||
-    readerPositionPage(segment.start) === readerState.page);
-  if (!visible) readerGoTo(ch, segment.start);
+    readerPositionPage(position) === readerState.page);
+  if (!visible) readerGoTo(ch, position);
   else {
-    readerState.offset = segment.start;
+    readerState.offset = position;
     saveProgressDebounced();
   }
   clearHighlight();
@@ -680,24 +738,161 @@ $("#readerContent")?.addEventListener("scroll", () => {
   saveProgressDebounced();
 }, { passive: true });
 
-$("#btnToc")?.addEventListener("click", () => {
+let tocMarkerObserver = null;
+let tocMarkerTooltip = null;
+let tocTooltipTimer = 0;
+function hideTocMarkerTooltip() {
+  clearTimeout(tocTooltipTimer);
+  if (tocMarkerTooltip) tocMarkerTooltip.hidden = true;
+}
+function deferHideTocMarkerTooltip() {
+  clearTimeout(tocTooltipTimer);
+  tocTooltipTimer = setTimeout(hideTocMarkerTooltip, 180);
+}
+function showTocMarkerTooltip(button, source, comment) {
+  clearTimeout(tocTooltipTimer);
+  if (!tocMarkerTooltip) {
+    tocMarkerTooltip = document.createElement("div");
+    tocMarkerTooltip.className = "annotation-tooltip toc-marker-tooltip";
+    tocMarkerTooltip.setAttribute("role", "tooltip");
+    tocMarkerTooltip.addEventListener("pointerenter", () => clearTimeout(tocTooltipTimer));
+    tocMarkerTooltip.addEventListener("pointerleave", hideTocMarkerTooltip);
+    document.body.append(tocMarkerTooltip);
+  }
+  const section = (title, text) => {
+    const block = document.createElement("div");
+    const heading = document.createElement("span");
+    heading.className = "toc-tooltip-heading";
+    heading.textContent = title;
+    const body = document.createElement("div");
+    body.className = "toc-tooltip-text";
+    body.textContent = text;
+    block.append(heading, body);
+    return block;
+  };
+  tocMarkerTooltip.replaceChildren(section("Фрагмент", source));
+  if (comment?.trim()) tocMarkerTooltip.append(section("Комментарий", comment));
+  tocMarkerTooltip.hidden = false;
+  const anchor = button.getBoundingClientRect();
+  const box = tocMarkerTooltip.getBoundingClientRect();
+  const [x, y] = annotationTooltipPosition([anchor], anchor, box.width, box.height, innerWidth, innerHeight);
+  tocMarkerTooltip.style.left = x + "px";
+  tocMarkerTooltip.style.top = y + "px";
+}
+function layoutTocMarkers(track) {
+  const width = track.clientWidth;
+  const rail = track.querySelector(".toc-marker-rail");
+  if (!width || !rail) return;
+  const markers = [...rail.children];
+  const sizes = markers.map(marker => marker.offsetWidth);
+  if (markers.length === 1) {
+    markers[0].style.left = Math.max(0, width - sizes[0]) + "px";
+    rail.style.width = width + "px";
+    return;
+  }
+  const baseWidth = Math.max(width, sizes.reduce((sum, size) => sum + size + 6, 0) - 6);
+  let end = -6;
+  for (const [index, marker] of markers.entries()) {
+    const proportional = Number(marker.dataset.ratio) * Math.max(0, baseWidth - sizes[index]);
+    const x = Math.max(proportional, end + 6);
+    marker.style.left = x + "px";
+    end = x + sizes[index];
+  }
+  rail.style.width = Math.max(baseWidth, end) + "px";
+}
+function renderReaderToc() {
   if (!currentBook) return;
   const list = $("#tocList");
   list.replaceChildren();
+  hideTocMarkerTooltip();
+  tocMarkerObserver?.disconnect();
+  const byChapter = new Map();
+  const add = (chapter, item) => {
+    if (!byChapter.has(chapter)) byChapter.set(chapter, []);
+    byChapter.get(chapter).push(item);
+  };
+  for (const mark of currentBook.bookmarks || [])
+    add(mark.chapterIndex, { offset: mark.charOffset, ...mark });
+  for (const note of currentBook.annotations || [])
+    add(note.chapterIndex, { offset: note.start, ...note });
+  if (typeof ResizeObserver !== "undefined") {
+    tocMarkerObserver = new ResizeObserver(entries => {
+      for (const entry of entries) layoutTocMarkers(entry.target);
+      hideTocMarkerTooltip();
+    });
+  }
   currentBook.chapters.forEach((ch, index) => {
+    const row = document.createElement("div");
+    row.className = "toc-chapter-row";
     const button = document.createElement("button");
     button.className = "toc-entry";
     button.textContent = ch.title || "Глава " + (index + 1);
     button.addEventListener("click", () => {
       stopTts();
       readerGoTo(index, 0);
-      $("#tocOverlay").classList.add("hidden");
+      closeReaderToc();
     });
-    list.appendChild(button);
+    row.append(button);
+    const marks = (byChapter.get(index) || []).sort((a, b) => a.offset - b.offset);
+    if (marks.length) {
+      const track = document.createElement("div");
+      track.className = "toc-marker-track";
+      track.style.setProperty("--marker-count", String(marks.length));
+      track.setAttribute("aria-label", "Закладки главы");
+      const rail = document.createElement("div");
+      rail.className = "toc-marker-rail";
+      track.append(rail);
+      track.addEventListener("scroll", hideTocMarkerTooltip, { passive: true });
+      const length = ch.length || ch.text?.length || Math.max(1, ...marks.map(m => m.offset));
+      for (const mark of marks) {
+        const marker = document.createElement("button");
+        marker.type = "button";
+        marker.className = "toc-marker";
+        marker.dataset.ratio = String(Math.max(0, Math.min(1, mark.offset / length)));
+        const color = BookmarkStyle.colors[mark.color] || BookmarkStyle.colors.yellow;
+        marker.style.setProperty("--marker-color", color[1]);
+        const label = mark.quote || mark.label || ch.title || "Закладка страницы";
+        const icon = document.createElement("span");
+        icon.className = "toc-marker-icon";
+        icon.innerHTML = bookmarkIconSvg(mark.icon);
+        marker.append(icon);
+        const showDetails = () => showTocMarkerTooltip(marker, label, mark.comment);
+        marker.setAttribute("aria-label", mark.comment ? label + ": " + mark.comment : label);
+        marker.addEventListener("pointerenter", showDetails);
+        marker.addEventListener("pointerleave", deferHideTocMarkerTooltip);
+        marker.addEventListener("focus", showDetails);
+        marker.addEventListener("blur", hideTocMarkerTooltip);
+        marker.addEventListener("click", () => {
+          stopTts();
+          readerGoTo(index, mark.offset);
+          closeReaderToc();
+        });
+        rail.append(marker);
+      }
+      row.append(track);
+    }
+    list.append(row);
+    const track = row.querySelector(".toc-marker-track");
+    if (track) {
+      tocMarkerObserver?.observe(track);
+      requestAnimationFrame(() => { if (track.isConnected) layoutTocMarkers(track); });
+    }
   });
+}
+function closeReaderToc() {
+  $("#tocOverlay").classList.add("hidden");
+  tocMarkerObserver?.disconnect();
+  hideTocMarkerTooltip();
+}
+$("#btnToc")?.addEventListener("click", () => {
+  if (!currentBook) return;
   $("#tocOverlay").classList.remove("hidden");
+  renderReaderToc();
 });
-$("#btnCloseToc")?.addEventListener("click", () => $("#tocOverlay").classList.add("hidden"));
+$("#btnCloseToc")?.addEventListener("click", closeReaderToc);
+$("#tocList")?.addEventListener("scroll", hideTocMarkerTooltip);
+window.addEventListener("resize", hideTocMarkerTooltip);
+
 $("#readerPrev")?.addEventListener("click", () => turnPage(-1));
 $("#readerNext")?.addEventListener("click", () => turnPage(1));
 
@@ -768,6 +963,7 @@ function readerShowSearch() {
   $("#readerToolsTitle").textContent = "Поиск по книге";
   $("#readerSearchBox").classList.remove("hidden");
   $("#annotationSearch").classList.add("hidden");
+  $("#readerMarksFilters").classList.add("hidden");
   $("#readerAddMark").classList.add("hidden");
   $("#readerToolsList").replaceChildren(readerToolsMessage("Введите минимум два символа"));
   $("#readerSearchInput").value = "";
@@ -819,6 +1015,8 @@ function readerShowMarks() {
   readerSearchRequest++;
   $("#readerToolsTitle").textContent = "Закладки и заметки";
   $("#readerSearchBox").classList.add("hidden");
+  $("#readerMarksFilters").classList.remove("hidden");
+  readerSetMarkFilter("all", false);
   $("#annotationSearch").classList.remove("hidden");
   $("#annotationSearch").value = "";
   $("#readerAddMark").classList.remove("hidden");
@@ -826,51 +1024,113 @@ function readerShowMarks() {
   readerRenderMarks();
 }
 
+let readerMarkFilter = "all";
+function readerSetMarkFilter(value, render = true) {
+  readerMarkFilter = value;
+  $$("#readerMarksFilters [data-mark-filter]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.markFilter === value)));
+  if (render) readerRenderMarks();
+}
+$$("#readerMarksFilters [data-mark-filter]").forEach(button =>
+  button.addEventListener("click", () => readerSetMarkFilter(button.dataset.markFilter)));
+
 function readerRenderMarks() {
   const list = $("#readerToolsList");
+  const book = currentBook;
   list.replaceChildren();
-  const marks = currentBook?.bookmarks || [];
+  if (!book) return;
   const query = ($("#annotationSearch").value || "").trim();
-  const filtered = query ? marks.filter(m => (m.label || "").toLocaleLowerCase().includes(query.toLocaleLowerCase())) : marks;
-  if (filtered.length) list.append(readerToolsHeading("Закладки · " + filtered.length));
-  for (const mark of filtered) {
-    const row = document.createElement("div");
-    row.className = "reader-mark-row";
-    row.appendChild(readerToolButton(mark.label || "Закладка",
-      currentBook.chapters[mark.chapterIndex]?.title || "Глава " + (mark.chapterIndex + 1),
-      () => readerJump(mark.chapterIndex, mark.charOffset)));
-    const del = document.createElement("button");
-    del.className = "btn-icon sm";
-    del.textContent = "×";
-    del.setAttribute("aria-label", "Удалить закладку");
-    del.addEventListener("click", async () => {
-      try {
-        await api("/api/books/" + currentBook.id + "/bookmarks/" + mark.id, { method: "DELETE" });
-        currentBook.bookmarks = currentBook.bookmarks.filter(m => m.id !== mark.id);
-        readerRenderMarks();
-      } catch (err) { showToast(err.message, "error"); }
-    });
-    row.appendChild(del);
-    list.appendChild(row);
+  const normalized = query.toLocaleLowerCase();
+  if (readerMarkFilter !== "notes") {
+    const marks = (book.bookmarks || []).filter(mark =>
+      [mark.label, mark.comment, book.chapters[mark.chapterIndex]?.title].join(" ").toLocaleLowerCase().includes(normalized));
+    if (marks.length) list.append(readerToolsHeading("Закладки страниц · " + marks.length));
+    for (const mark of marks) {
+      const location = book.chapters[mark.chapterIndex]?.title || "Глава " + (mark.chapterIndex + 1);
+      const { card, actions } = readerMarkCard("bookmarks", mark.label || "Закладка", mark.comment || "", location,
+        () => readerJump(mark.chapterIndex, mark.charOffset));
+      readerRecordAction(actions, "Изменить", () => openPageBookmarkEditor(
+        { ch: mark.chapterIndex, offset: mark.charOffset }, mark));
+      readerRecordAction(actions, "Удалить", async () => {
+        if (!confirm("Удалить закладку?")) return;
+        try {
+          await api("/api/books/" + book.id + "/bookmarks/" + mark.id, { method: "DELETE" });
+          book.bookmarks = book.bookmarks.filter(m => m.id !== mark.id);
+          readerRenderMarks();
+        } catch (error) { showToast(error.message, "error"); }
+      });
+      list.append(card);
+    }
   }
-  appendAnnotationList(list, query);
-  if (!list.children.length) list.append(readerToolsMessage(query ? "Ничего не найдено" : "Закладок и заметок пока нет"));
+  if (readerMarkFilter !== "bookmarks") {
+    const count = (book.annotations || []).filter(n =>
+      [n.quote, n.comment, book.chapters[n.chapterIndex]?.title].join(" ").toLocaleLowerCase().includes(normalized)).length;
+    if (count) list.append(readerToolsHeading("Закладки в тексте · " + count));
+    appendAnnotationList(list, query);
+  }
+  if (!list.children.length) list.append(readerToolsMessage(query ? "Ничего не найдено" :
+    readerMarkFilter === "bookmarks" ? "Закладок пока нет" :
+    readerMarkFilter === "notes" ? "Выделений пока нет. Выделите текст в книге, чтобы добавить заметку." :
+    "Закладок и выделений пока нет"));
 }
 
-$("#readerAddMark")?.addEventListener("click", async () => {
-  if (!currentBook) return;
-  const pos = readerSelectionPosition();
-  const label = prompt("Название или заметка", pos.label);
-  if (label === null) return;
+let pageBookmarkState = null;
+const pageBookmarkDialog = $("#pageBookmarkEditor");
+function openPageBookmarkEditor(pos = readerSelectionPosition(), existing = null) {
+  if (!currentBook || pageBookmarkDialog.open) return;
+  const chapter = currentBook.chapters[pos.ch];
+  pageBookmarkState = { book: currentBook, chapterIndex: pos.ch, charOffset: pos.offset, existing };
+  $("#pageBookmarkLocation").textContent = chapter?.title || "Глава " + (pos.ch + 1);
+  $("#pageBookmarkTitle").textContent = existing ? "Изменить закладку" : "Закладка страницы";
+  $("#pageBookmarkLabel").value = existing?.label ?? (pos.label || chapter?.title || "");
+  $("#pageBookmarkComment").value = existing?.comment || "";
+  bookmarkPickerFor("pageBookmarkPicker").set(existing?.icon, existing?.color);
+  $("#pageBookmarkError").hidden = true;
+  $("#pageBookmarkSave").disabled = false;
+  pageBookmarkDialog.showModal();
+  $("#pageBookmarkLabel").focus();
+  $("#pageBookmarkLabel").select();
+}
+$("#readerAddMark")?.addEventListener("click", () => openPageBookmarkEditor());
+$("#pageBookmarkClose")?.addEventListener("click", () => pageBookmarkDialog.close());
+$("#pageBookmarkCancel")?.addEventListener("click", () => pageBookmarkDialog.close());
+pageBookmarkDialog?.addEventListener("close", () => { pageBookmarkState = null; });
+$("#pageBookmarkForm")?.addEventListener("submit", async e => {
+  e.preventDefault();
+  const state = pageBookmarkState;
+  if (!state || currentBook !== state.book) return;
+  const { book, chapterIndex, charOffset, existing } = state;
+  const label = $("#pageBookmarkLabel").value.trim();
+  const comment = $("#pageBookmarkComment").value.trim();
+  const { icon, color } = bookmarkPickerFor("pageBookmarkPicker").get();
+  const save = $("#pageBookmarkSave");
+  const error = $("#pageBookmarkError");
+  save.disabled = true;
+  error.hidden = true;
   try {
-    const mark = await api("/api/books/" + currentBook.id + "/bookmarks", {
-      method: "POST", body: JSON.stringify({ chapterIndex: pos.ch, charOffset: pos.offset, label })
-    });
-    if (!currentBook.bookmarks) currentBook.bookmarks = [];
-    currentBook.bookmarks.unshift(mark);
-    readerRenderMarks();
-  } catch (err) { showToast(err.message, "error"); }
+    const url = "/api/books/" + encodeURIComponent(book.id) + "/bookmarks";
+    if (existing) {
+      await api(url + "/" + encodeURIComponent(existing.id), {
+        method: "PATCH", body: JSON.stringify({ label, comment, icon, color })
+      });
+      Object.assign(existing, { label, comment, icon, color });
+    } else {
+      const mark = await api(url, {
+        method: "POST", body: JSON.stringify({ chapterIndex, charOffset, label, comment, icon, color })
+      });
+      (book.bookmarks ||= []).unshift(mark);
+    }
+    if (currentBook === book) readerRenderMarks();
+    if (pageBookmarkState === state) pageBookmarkDialog.close();
+    showToast("Закладка сохранена", "ok");
+  } catch (err) {
+    if (pageBookmarkState === state) {
+      error.textContent = err.message;
+      error.hidden = false;
+    }
+  } finally { save.disabled = false; }
 });
+
 $("#btnReaderSearch")?.addEventListener("click", readerShowSearch);
 $("#btnReaderMarks")?.addEventListener("click", readerShowMarks);
 $("#readerToolsClose")?.addEventListener("click", readerCloseTools);

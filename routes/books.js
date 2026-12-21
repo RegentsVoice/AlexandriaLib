@@ -3,6 +3,8 @@ const fs = require("fs");
 const multer = require("multer");
 const { v4: uuidv4 } = require("uuid");
 const db = require("../db");
+const { icons: bookmarkIcons, colors: bookmarkColors } = require("../public/js/bookmark-style");
+const validBookmarkStyle = (icon, color) => Object.hasOwn(bookmarkIcons, icon) && Object.hasOwn(bookmarkColors, color);
 const {
   requireAuth,
   canSeeBook,
@@ -302,17 +304,30 @@ function registerBookRoutes(app) {
   app.post("/api/books/:id/bookmarks", requireAuth, (req, res) => {
     const book = db.getBookById(req.params.id);
     if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
-    const { chapterIndex, charOffset, label } = req.body || {};
+    const { chapterIndex, charOffset, label, icon = "bookmark", color = "yellow", comment = "" } = req.body || {};
     if (!Number.isInteger(chapterIndex) || chapterIndex < 0 || chapterIndex >= book.chaptersCount ||
-        !Number.isInteger(charOffset) || charOffset < 0) {
+        !Number.isInteger(charOffset) || charOffset < 0 || !validBookmarkStyle(icon, color) ||
+        typeof comment !== "string" || comment.length > 4000) {
       return res.status(400).json({ error: "Неверная позиция" });
     }
     const user = db.findUserById(req.user.id);
-    const bookmark = { id: uuidv4(), chapterIndex, charOffset, label: String(label || "").slice(0, 2000), createdAt: Date.now() };
+    const bookmark = { id: uuidv4(), chapterIndex, charOffset, label: String(label || "").slice(0, 2000),
+      icon, color, comment, createdAt: Date.now() };
     db.addBookmark(user, book.id, bookmark);
     res.json(bookmark);
   });
 
+  app.patch("/api/books/:id/bookmarks/:bookmarkId", requireAuth, (req, res) => {
+    const book = db.getBookById(req.params.id);
+    if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
+    const { label = "", icon, color, comment = "" } = req.body || {};
+    if (typeof label !== "string" || label.length > 2000 || !validBookmarkStyle(icon, color) ||
+        typeof comment !== "string" || comment.length > 4000)
+      return res.status(400).json({ error: "Неверная закладка" });
+    if (!db.updateBookmark(db.findUserById(req.user.id), book.id, req.params.bookmarkId, label, icon, color, comment))
+      return res.status(404).end();
+    res.json({ ok: true });
+  });
   app.delete("/api/books/:id/bookmarks/:bookmarkId", requireAuth, (req, res) => {
     const book = db.getBookById(req.params.id);
     if (!book || !canSeeBook(book, req.user)) return res.status(404).json({ error: "Книга не найдена" });
@@ -320,7 +335,7 @@ function registerBookRoutes(app) {
     res.json({ ok: true });
   });
 
-  const annotationColors = ["yellow", "green", "blue", "pink"];
+  const annotationColors = Object.keys(bookmarkColors);
   app.get("/api/books/:id/annotations", requireAuth, (req, res) => {
     const book = db.getBookById(req.params.id);
     if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
@@ -330,16 +345,22 @@ function registerBookRoutes(app) {
   app.post("/api/books/:id/annotations", requireAuth, async (req, res) => {
     const book = db.getBookById(req.params.id);
     if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
-    const { chapterIndex, start, end, color, comment = "" } = req.body || {};
+    const { chapterIndex, start, end, color, icon = "bookmark", comment = "" } = req.body || {};
     if (!Number.isSafeInteger(chapterIndex) || chapterIndex < 0 ||
         !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
-        end - start > 2000 || !annotationColors.includes(color) || typeof comment !== "string" || comment.length > 4000)
-      return res.status(400).json({ error: "Неверное выделение" });
+        end - start > 2000)
+      return res.status(400).json({ error: "Выделите от 1 до 2000 символов в одной главе" });
+    if (!validBookmarkStyle(icon, color))
+      return res.status(400).json({ error: "Неверный значок или цвет закладки" });
+    if (typeof comment !== "string" || comment.length > 4000)
+      return res.status(400).json({ error: "Комментарий не должен превышать 4000 символов" });
     try {
       const chapter = await readChapter(await prepareChapterStore(book), chapterIndex);
       if (!chapter || end > chapter.text.length) return res.status(400).json({ error: "Неверная позиция" });
-      const annotation = { id: uuidv4(), chapterIndex, start, end, color,
-        quote: chapter.text.slice(start, end), comment, createdAt: Date.now() };
+      const quote = chapter.text.slice(start, end).trimEnd();
+      if (!quote.length || !quote.trim().length) return res.status(400).json({ error: "Выделите текст" });
+      const annotation = { id: uuidv4(), chapterIndex, start, end: start + quote.length, color, icon,
+        quote, comment, createdAt: Date.now() };
       db.addAnnotation(db.findUserById(req.user.id), book.id, annotation);
       res.json(annotation);
     } catch (error) { res.status(500).json({ error: error.message }); }
@@ -347,10 +368,11 @@ function registerBookRoutes(app) {
   app.patch("/api/books/:id/annotations/:annotationId", requireAuth, (req, res) => {
     const book = db.getBookById(req.params.id);
     if (!book || !canSeeBook(book, req.user)) return res.status(404).end();
-    const { color, comment } = req.body || {};
-    if (!annotationColors.includes(color) || typeof comment !== "string" || comment.length > 4000)
+    const { color, comment, icon = null } = req.body || {};
+    if (!annotationColors.includes(color) || (icon !== null && !Object.hasOwn(bookmarkIcons, icon)) ||
+        typeof comment !== "string" || comment.length > 4000)
       return res.status(400).json({ error: "Неверная заметка" });
-    if (!db.updateAnnotation(db.findUserById(req.user.id), book.id, req.params.annotationId, color, comment))
+    if (!db.updateAnnotation(db.findUserById(req.user.id), book.id, req.params.annotationId, color, comment, icon))
       return res.status(404).end();
     res.json({ ok: true });
   });

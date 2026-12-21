@@ -367,7 +367,7 @@ function renderBookDetail(book) {
   if (stSel) stSel.value = bookStatus(book);
 
   const editable = canEditBookLocal(book);
-  $("#btnDetailEdit").classList.toggle("hidden", !editable);
+  $("#btnDetailEdit").classList.remove("hidden");
   const metaSelectors = [
     "#detailTitle",
     "#detailAuthor",
@@ -409,14 +409,15 @@ function renderBookDetail(book) {
 
 function setDetailEditing(editing) {
   const view = $("#bookDetailView");
+  const editable = canEditBookLocal(findBookById(detailBookId));
   view.classList.toggle("detail-editing", editing);
   $(".detail-editor").classList.toggle("hidden", !editing);
-  $("#btnDetailDelete").classList.toggle("hidden", !editing);
-  $("#detailCoverActions").classList.toggle("hidden", !editing);
+  $("#btnDetailDelete").classList.toggle("hidden", !editing || !editable);
+  $("#detailCoverActions").classList.toggle("hidden", !editing || !editable);
 }
 
 function refreshDetailCover(book) {
-  const fields = ["#detailTitle", "#detailAuthor", "#detailSeries", "#detailYear", "#detailDesc"];
+  const fields = ["#detailTitle", "#detailAuthor", "#detailSeries", "#detailYear", "#detailDesc", "#detailStatus"];
   const editing = $("#bookDetailView").classList.contains("detail-editing");
   const values = fields.map(sel => $(sel).value);
   renderBookDetail(bookForCurrentUserView(book));
