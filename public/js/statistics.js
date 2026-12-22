@@ -3,7 +3,7 @@ const ReadingStats = (() => {
   const yearSelect = $("#statsYear"), bookSelect = $("#statsBook");
   const tabs = [...overlay.querySelectorAll("[data-stats-tab]")];
   const body = overlay.querySelector(".stats-body");
-  let tab = "overview";
+  let tab = "overview", recapIndex = 0;
   let achievementData = null, achievementError = false, achievementRequest = 0;
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const num = n => new Intl.NumberFormat("ru-RU").format(Math.round(n || 0));
@@ -34,7 +34,7 @@ const ReadingStats = (() => {
     opener = document.activeElement;
     await StatsTracker.flush();
     year = currentYear; book = bookId || ""; chosenDay = "";
-    all = null; data = null; achievementData = null; achievementError = false;
+    all = null; data = null; achievementData = null; achievementError = false; recapIndex = 0;
     selectTab(initialTab);
     $("#statsTitle").textContent = "Статистика · " + currentUser.username;
     overlay.classList.remove("hidden");
@@ -52,7 +52,17 @@ const ReadingStats = (() => {
       t.tabIndex = selected ? 0 : -1;
     }
     content.setAttribute("aria-labelledby", active.id);
-    $("#statsExport").classList.toggle("hidden", tab !== "overview");
+    $("#statsExport").classList.toggle("hidden", tab !== "overview" && tab !== "recap");
+    $("#statsExport").textContent = tab === "recap" ? "Сохранить карточку" : "Сохранить итоги";
+    bookSelect.disabled = tab === "recap";
+    if (next === "recap") {
+      recapIndex = 0;
+      if (book || !year) {
+        book = ""; year = year || currentYear;
+        if (all) { filters(); load(); }
+      }
+      if (!achievementData) loadAchievements();
+    }
     body.scrollTop = 0;
     if (next === "achievements") loadAchievements();
     if (data) render();
@@ -69,7 +79,7 @@ const ReadingStats = (() => {
       if (token !== achievementRequest) return;
       achievementError = true;
     }
-    if (tab === "achievements" && data) render();
+    if ((tab === "achievements" || tab === "recap") && data) render();
   }
   function achievementCards() {
     if (achievementError) return '<p class="stats-muted">Не удалось загрузить достижения.</p><button type="button" class="btn-secondary" data-achievements-retry>Повторить</button>';
@@ -182,6 +192,79 @@ const ReadingStats = (() => {
       new Date(s.start).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) +
       ' · ' + (s.mode === "audio" ? "Озвучка" : "Чтение") + '</small></div><span>' + time(s.totalMs) + '</span></div>').join("");
   }
+  function recapSlides() {
+    if (!data || !year || book) return [];
+    const t = data.totals;
+    if (!t.totalMs && !t.completed && !t.words) return [];
+    const slides = [{ label: "Ваш год", title: time(t.totalMs),
+      detail: num(t.words) + " слов · " + num(t.completed) + " книг завершено",
+      text: "Чтение и озвучка за " + year + " год" }];
+    const first = data.books[0];
+    if (first) slides.push({ label: "Книга года", title: first.title,
+      cover: books.find(b => b.id === first.id && b.hasCover)?.id,
+      detail: first.author || "", text: time(first.totalMs) + " — больше всего времени за книгой." });
+    const authors = new Map();
+    for (const b of data.books) {
+      const author = (b.author || "").trim();
+      if (author) authors.set(author, (authors.get(author) || 0) + b.totalMs);
+    }
+    const author = [...authors].sort((a, b) => b[1] - a[1])[0];
+    if (author) slides.push({ label: "Автор года", title: author[0], detail: time(author[1]), text: "По времени чтения и озвучки." });
+    const genres = new Map();
+    for (const b of data.books) {
+      const tags = books.find(item => item.id === b.id)?.catalog?.genres || [];
+      for (const tag of new Set(tags)) {
+        const name = String(tag).trim();
+        if (name) genres.set(name, (genres.get(name) || 0) + b.totalMs);
+      }
+    }
+    const genre = [...genres].sort((a, b) => b[1] - a[1])[0];
+    if (genre) slides.push({ label: "Любимый жанр", title: genre[0], detail: time(genre[1]),
+      text: "По времени чтения книг с этим жанром." });
+    const best = [...data.days].sort((a, b) => b.totalMs - a.totalMs)[0];
+    if (best?.totalMs) slides.push({ label: "Самый насыщенный день", title: formatDate(best.day),
+      detail: time(best.totalMs), text: num(best.words) + " слов за день." });
+    const hours = Array.from({ length: 24 }, (_, h) => data.heat.reduce((n, row) => n + row[h], 0));
+    const hour = hours.indexOf(Math.max(...hours));
+    if (hours[hour]) slides.push({ label: "Время чтения", title: String(hour).padStart(2, "0") + ":00",
+      detail: "Самый активный час", text: "В этот час вы читали и слушали чаще всего." });
+    let run = 0, longest = 0, prev = null;
+    for (const d of data.days) {
+      if (!d.totalMs) continue;
+      const n = Date.parse(d.day + "T00:00:00Z") / 86400000;
+      run = prev === n - 1 ? run + 1 : 1; longest = Math.max(longest, run); prev = n;
+    }
+    if (longest) slides.push({ label: "Серия чтения", title: num(longest) + " дн.",
+      detail: "Самая длинная серия за год", text: "Дни с чтением или озвучкой подряд." });
+    const earned = (achievementData || []).filter(a => a.earnedAt && dateKey(new Date(a.earnedAt)).startsWith(year + "-"))
+      .sort((a, b) => b.earnedAt - a.earnedAt);
+    if (earned.length) slides.push({ label: "Достижения", title: num(earned.length),
+      medals: earned.slice(0, 3).map(a => a.id),
+      detail: "Получено за год", text: earned.slice(0, 3).map(a => a.title).join(" · ") });
+    const rhythm = hour < 6 ? "Ночной читатель" : hour < 12 ? "Утренний читатель" :
+      hour < 18 ? "Дневной читатель" : "Вечерний читатель";
+    slides.push({ label: "Читательский портрет", title: hours[hour] ? rhythm : year,
+      detail: num(t.activeDays) + " активных дней",
+      text: num(t.chapters) + " глав · " + num(t.words) + " слов" });
+    return slides;
+  }
+  function recap() {
+    const slides = recapSlides();
+    if (!slides.length) return '<div class="recap-empty"><h3>Пока нет итогов за этот год</h3><p>Выберите другой год или начните читать книгу.</p></div>';
+    recapIndex = Math.min(recapIndex, slides.length - 1);
+    const s = slides[recapIndex];
+    return '<div class="recap-view"><div class="recap-steps" aria-label="Карточка ' + (recapIndex + 1) + ' из ' + slides.length + '">' +
+      slides.map((_, i) => '<i class="' + (i <= recapIndex ? "active" : "") + '"></i>').join("") + '</div>' +
+      '<article class="recap-card"><div class="recap-art">' +
+      (s.cover ? '<img class="recap-cover" alt="" src="/api/books/' + encodeURIComponent(s.cover) + '/cover">' : "") +
+      (s.medals && typeof Achievements !== "undefined" ? s.medals.map(id =>
+        '<img class="recap-medal" alt="" src="' + esc(Achievements.iconUrl(id)) + '">').join("") : "") +
+      '</div><p class="stats-eyebrow">Год в книгах · ' + esc(year) + '</p><p class="recap-label">' + esc(s.label) +
+      '</p><h3>' + esc(s.title) + '</h3><strong>' + esc(s.detail) + '</strong><p>' + esc(s.text) + '</p></article>' +
+      '<div class="recap-nav"><button type="button" class="btn-secondary" data-recap="-1" ' + (recapIndex === 0 ? "disabled" : "") +
+      '>Назад</button><span>' + (recapIndex + 1) + ' / ' + slides.length + '</span><button type="button" class="btn-secondary" data-recap="1" ' +
+      (recapIndex === slides.length - 1 ? "disabled" : "") + '>Далее</button></div></div>';
+  }
   function render() {
     const t = data.totals, g = data.goals;
     const wordsPerMinute = t.totalMs ? Math.round(t.words / (t.totalMs / 60000)) : 0;
@@ -210,8 +293,14 @@ const ReadingStats = (() => {
       time(v.ms) + ' · ' + v.speed.toFixed(1) + '×</span></div>').join("");
     const empty = '<p class="stats-muted">Пока нет записей.</p>';
     if (tab === "overview") {
-      content.innerHTML = metrics + section("Текущее время аккаунта", periods) +
+      const month = new Date().getMonth();
+      const recapYear = String(month === 0 ? Number(currentYear) - 1 : Number(currentYear));
+      const banner = (month === 0 || month === 11) && all.years.includes(recapYear)
+        ? '<button type="button" class="recap-banner" data-open-recap="' + recapYear + '"><span><strong>Год в книгах</strong><small>Посмотреть итоги за ' + recapYear + ' год</small></span><span aria-hidden="true">→</span></button>' : "";
+      content.innerHTML = banner + metrics + section("Текущее время аккаунта", periods) +
         '<p class="stats-muted">Время чтения учитывается при активности, слова и главы оцениваются по продвижению. Пересекающееся время устройств учитывается один раз.</p>';
+    } else if (tab === "recap") {
+      content.innerHTML = recap();
     } else if (tab === "goals") {
       content.innerHTML = section("Цели аккаунта", nowGoals + '<details><summary>Изменить цели</summary>' + goalsForm() + '</details>') +
         '<p class="stats-muted">Цели и их выполнение учитываются по всему аккаунту за текущие периоды.</p>';
@@ -241,6 +330,40 @@ const ReadingStats = (() => {
   }
   function exportImage() {
     if (!data || book) return;
+    if (tab === "recap") {
+      const slide = recapSlides()[recapIndex];
+      if (!slide) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = 1200; canvas.height = 800;
+      const ctx = canvas.getContext("2d");
+      const style = getComputedStyle(overlay);
+      const color = (key, fallback) => style.getPropertyValue(key).trim() || fallback;
+      ctx.fillStyle = color("--ui-panel", "#eee6d8"); ctx.fillRect(0, 0, 1200, 800);
+      ctx.fillStyle = color("--ui-soft", "#e2d6c3"); ctx.fillRect(40, 40, 1120, 720);
+      ctx.fillStyle = color("--ui-ink", "#342b21");
+      ctx.font = "bold 30px Segoe UI, sans-serif"; ctx.fillText("AlexandriaLib · Год в книгах · " + year, 85, 110);
+      const wrap = (value, font, y, lineHeight, maxLines) => {
+        ctx.font = font;
+        const words = String(value).split(/\s+/); let line = "", count = 0;
+        for (const word of words) {
+          const next = line ? line + " " + word : word;
+          if (line && ctx.measureText(next).width > 1020) {
+            ctx.fillText(line, 85, y, 1020); y += lineHeight; count++;
+            if (count >= maxLines) return;
+            line = word;
+          } else line = next;
+        }
+        if (line) ctx.fillText(line, 85, y, 1020);
+      };
+      wrap(slide.label, "30px Segoe UI, sans-serif", 210, 38, 1);
+      wrap(slide.title, "bold 62px Segoe UI, sans-serif", 300, 70, 3);
+      wrap(slide.detail, "bold 32px Segoe UI, sans-serif", 550, 40, 2);
+      wrap(slide.text, "26px Segoe UI, sans-serif", 660, 32, 2);
+      const link = document.createElement("a");
+      link.download = "alexandria-year-" + year + "-" + (recapIndex + 1) + ".png";
+      link.href = canvas.toDataURL("image/png"); link.click();
+      return;
+    }
     const c = document.createElement("canvas"); c.width = 1000; c.height = 650;
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#242424"; ctx.fillRect(0, 0, c.width, c.height);
@@ -281,12 +404,31 @@ const ReadingStats = (() => {
   overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
   overlay.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.preventDefault(); close(); }
+    if (tab === "recap" && !["SELECT", "INPUT", "BUTTON"].includes(e.target.tagName) &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      recapIndex = Math.max(0, Math.min(recapSlides().length - 1, recapIndex + (e.key === "ArrowRight" ? 1 : -1)));
+      render();
+    }
     e.stopPropagation();
   });
-  yearSelect.addEventListener("change", () => { year = yearSelect.value; load(); });
+  yearSelect.addEventListener("change", () => {
+    year = yearSelect.value || (tab === "recap" ? currentYear : "");
+    recapIndex = 0; yearSelect.value = year; load();
+  });
   bookSelect.addEventListener("change", () => { book = bookSelect.value; load(); });
   $("#statsExport").addEventListener("click", exportImage);
   content.addEventListener("click", async e => {
+    const recapNav = e.target.closest("[data-recap]");
+    if (recapNav) {
+      recapIndex = Math.max(0, Math.min(recapSlides().length - 1, recapIndex + Number(recapNav.dataset.recap)));
+      render();
+      content.querySelector('[data-recap="' + recapNav.dataset.recap + '"]:not(:disabled)')?.focus();
+    }
+    const openRecap = e.target.closest("[data-open-recap]");
+    if (openRecap) {
+      year = openRecap.dataset.openRecap; book = ""; filters(); selectTab("recap"); load();
+    }
     const day = e.target.closest("[data-day]"), b = e.target.closest("[data-book]");
     if (day) showDay(day.dataset.day);
     if (b) { book = b.dataset.book; selectTab("overview"); load(); }
